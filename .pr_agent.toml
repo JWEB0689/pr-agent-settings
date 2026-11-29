@@ -63,20 +63,15 @@ pr_commands = [
     "/describe",
     "/review",
     "/improve",
+    "/ask",
     "/sign-off",
 ]
-handle_push_trigger = true
-push_commands = [
-    "/review",
-    "/improve",
-]
+handle_push_trigger = false
+push_commands = []
 
 [github_action_config]
-auto_review = true
-auto_describe = true
-auto_improve = true
-handle_push_trigger = true
-push_commands = [
-    "/review",
-    "/improve",
-]
+auto_review = false
+auto_describe = false
+auto_improve = false
+handle_push_trigger = false
+push_commands = []
