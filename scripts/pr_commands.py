@@ -214,7 +214,11 @@ def main():
     if not (api_key and repo and pr_number):
         print("Error: GEMINI_API_KEY, REPO, PR_NUMBER are required", file=sys.stderr)
         return 1
-    pr_number = int(pr_number)
+    try:
+        pr_number = int(pr_number)
+    except ValueError:
+        print(f"Error: PR_NUMBER must be an integer, got: {pr_number}", file=sys.stderr)
+        return 1
     low = comment.lower()
     if low.startswith("/ask"):
         question = comment[4:].strip() or (

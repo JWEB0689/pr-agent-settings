@@ -74,7 +74,8 @@ def parse_file_blocks(text: str):
     out = []
     for m in re.finditer(r"FILE:\s*(\S+)\s*\n```[^\n]*\n(.*?)```", text or "", re.S):
         path, content = m.group(1).strip(), m.group(2)
-        if path.startswith("/") or ".." in path.split("/"): continue
+        if path.startswith("/") or ".." in path.split("/"):
+            continue
         out.append((path, content))
     return out[:MAX_CHANGED_FILES]
 
