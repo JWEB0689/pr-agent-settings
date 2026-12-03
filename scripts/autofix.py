@@ -594,6 +594,7 @@ def verify_commit_push(summary, repaired_files, test_cwd, test_cmd,
 
 FIX_TICK_RE = re.compile(r"- \[[xX]\] <!-- muse-fix:([0-9a-f]{8}) -->")
 RESOLVE_TICK_RE = re.compile(r"- \[[xX]\] <!-- muse-resolve:([0-9a-f]{8}) -->")
+SIGNOFF_TICK_RE = re.compile(r"- \[[xX]\] <!-- muse-sign-off -->")
 DONE_RE = re.compile(r"<!-- muse-(?:applied|resolved):([0-9a-f]{8}) -->")
 
 
@@ -656,6 +657,20 @@ def update_fixer_checkbox_state(repo, pr_number, applied_ids, resolved_ids, sha=
         return
 
 
+def signoff_state(repo, pr_number):
+    """True when the global Sign-Off checkbox is ticked on either the
+    review comment or the fixer comment. Ticking it is an edited-comment
+    event; the sign-off-checkbox trigger job routes it here, and the
+    apply-all path below is the handler (no per-finding ticks set)."""
+    for c in gh_api_get(f"/repos/{repo}/issues/{pr_number}/comments") or []:
+        body = c.get("body") or ""
+        if ("<!-- muse-qodo:review -->" in body
+                or "<!-- muse-qodo:fixer -->" in body):
+            if SIGNOFF_TICK_RE.search(body):
+                return True
+    return False
+
+
 def selection_mode(api_key, model, repo, pr_number, head_ref, findings,
                    fix_ticks, resolve_ticks, payload):
     """Apply only the fixes whose Apply box was ticked; mark resolves.
@@ -711,6 +726,8 @@ def review_fix_mode(api_key, model, repo, pr_number, head_ref, base_ref):
     # Step 1: apply ```suggestion blocks deterministically (exact + free).
     suggestions = extract_suggestions(findings)
     fix_ticks, resolve_ticks, done_ids, payload = selection_state(repo, pr_number)
+    if signoff_state(repo, pr_number):
+        print("==> Sign-Off checkbox ticked: applying all fixes.")
     if fix_ticks or resolve_ticks:
         return selection_mode(api_key, model, repo, pr_number, head_ref,
                               findings, fix_ticks, resolve_ticks, payload)
