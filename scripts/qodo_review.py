@@ -76,7 +76,7 @@ def gh_api(path, method="GET", payload=None):
         err = e.read().decode("utf-8", errors="ignore")[:300]
         print(f"GitHub API {method} {path} failed ({e.code}): {err}", file=sys.stderr)
         return None
-    except Exception as e:
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
         print(f"GitHub API {method} {path} error: {e}", file=sys.stderr)
         return None
 
@@ -108,7 +108,7 @@ def call_gemini(api_key, model, prompt):
                 data = json.loads(resp.read().decode("utf-8"))
                 text = data["candidates"][0]["content"]["parts"][0]["text"]
                 return json.loads(text)
-        except Exception as e:
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as e:
             print(f"Gemini error on {candidate}: {e}", file=sys.stderr)
     return None
 
@@ -719,14 +719,14 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
     file_contexts = {}
     for f in pr_files[:8]:
         fn = f.get("filename")
-        if fn and os.path.isfile(fn) and os.path.getsize(fn) < 60000:
+        if fn and os.path.isfile(fn) and not os.path.islink(fn) and os.path.getsize(fn) < 60000:
             try:
                 with open(fn, "r", encoding="utf-8", errors="ignore") as fh:
                     numbered = "\n".join(
                         f"{i}: {line}" for i, line in enumerate(fh.read().splitlines(), 1)
                     )
                     file_contexts[fn] = numbered[:12000]
-            except Exception:
+            except OSError:
                 pass
 
     prompt = (

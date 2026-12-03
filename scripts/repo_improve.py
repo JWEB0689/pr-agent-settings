@@ -75,7 +75,7 @@ def parse_file_blocks(text: str):
     for m in re.finditer(r"FILE:\s*(\S+)\s*\n```[^\n]*\n(.*?)```", text or "", re.S):
         path, content = m.group(1).strip(), m.group(2)
         if path.startswith("/") or ".." in path.split("/"): continue
-        out.append((path, content))
+        out.append((os.path.normpath(path), content))
     return out[:MAX_CHANGED_FILES]
 
 def skeleton(rel: str, content: str) -> str:
@@ -110,8 +110,9 @@ def parse_patch_blocks(text: str):
     for m in pat.finditer(text or ""):
         path = m.group(1).strip()
         if path.startswith("/") or ".." in path.split("/"): continue
-        if path not in out: out[path] = []; order.append(path)
-        out[path].append((m.group(2), m.group(3)))
+        norm_path = os.path.normpath(path)
+        if norm_path not in out: out[norm_path] = []; order.append(norm_path)
+        out[norm_path].append((m.group(2), m.group(3)))
     return [(p, out[p]) for p in order[:MAX_CHANGED_FILES]]
 
 def apply_patch(content: str, pairs) -> str | None:
@@ -227,8 +228,12 @@ def gh(method, path, payload=None):
     req.add_header("Accept", "application/vnd.github+json")
     data = json.dumps(payload).encode() if payload is not None else None
     if data: req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, data=data) as r:
-        return json.loads(r.read() or b"{}")
+    try:
+        with urllib.request.urlopen(req, data=data) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"GitHub API HTTP {e.code} on {method} {path}: {body}") from e
 
 def default_base(repo: str) -> str:
     """PR base branch: BASE_BRANCH env wins; otherwise the repo's actual
@@ -250,15 +255,17 @@ def push_branch(branch, cwd=None):
     observed — a human push racing us still blocks the overwrite."""
     kw = {"cwd": cwd} if cwd else {}
     try:
-        subprocess.run(["git", "push", "origin", branch], check=True, **kw); return
-    except subprocess.CalledProcessError:
+        subprocess.run(["git", "push", "origin", branch], check=True, capture_output=True, text=True, **kw); return
+    except subprocess.CalledProcessError as e:
         out = subprocess.run(["git", "ls-remote", "origin", branch],
                              capture_output=True, text=True, **kw)
         sha = out.stdout.split()[0] if out.stdout.strip() else ""
-        if not sha: raise
+        if not sha:
+            print(f"  git push failed: {e.stderr.strip()}", file=sys.stderr)
+            raise
         print(f"  remote branch {branch} already exists (stale attempt) — force-with-lease push")
         subprocess.run(["git", "push", f"--force-with-lease={branch}:{sha}", "origin", branch],
-                       check=True, **kw)
+                       check=True, capture_output=True, text=True, **kw)
 
 def main() -> int:
     try: sys.stdout.reconfigure(line_buffering=True)

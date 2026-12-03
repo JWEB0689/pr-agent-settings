@@ -7,7 +7,6 @@ DB_PASSWORD = os.getenv("DB_PASSWORD")
 def get_user(conn, username):
     query = "SELECT * FROM users WHERE name = ?"
     return conn.execute(query, (username,)).fetchall()
-    return conn.execute(query).fetchall()
 
 
 def add_item(item, items=None):

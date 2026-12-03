@@ -118,10 +118,11 @@ def read_file_context(paths):
     """Map of path -> full contents for existing, reasonably-sized files."""
     contexts = {}
     for f in paths:
-        if os.path.isfile(f) and os.path.getsize(f) < MAX_FILE_BYTES:
+        norm = safe_normpath(f)
+        if norm and os.path.isfile(norm) and os.path.getsize(norm) < MAX_FILE_BYTES:
             try:
-                with open(f, "r", encoding="utf-8", errors="ignore") as fh:
-                    contexts[f] = fh.read()
+                with open(norm, "r", encoding="utf-8", errors="ignore") as fh:
+                    contexts[norm] = fh.read()
             except Exception:
                 pass
         if len(contexts) >= MAX_CONTEXT_FILES:
@@ -443,8 +444,12 @@ def apply_repair_files(repair_result, allowed_paths):
             # Cheap path: exact search/replace against the existing file.
             # Every "old" must occur exactly once; any miss rejects the
             # whole file rather than writing a half-applied fix.
+            norm_fpath = safe_normpath(fpath)
+            if not norm_fpath:
+                print(f"Warning: rejected insecure path: {fpath}")
+                continue
             try:
-                with open(fpath, encoding="utf-8") as fh: cur = fh.read()
+                with open(norm_fpath, encoding="utf-8") as fh: cur = fh.read()
             except OSError:
                 print(f"Warning: replacements for unreadable file skipped: {fpath}")
                 continue
@@ -797,11 +802,13 @@ def extract_relevant_files_from_error(error_log):
     """File paths mentioned in compiler/runtime errors."""
     extracted = set()
     for m in re.finditer(r"-->\s+([a-zA-Z0-9_\-/\.]+\.\w+):(\d+)", error_log):
-        if os.path.isfile(m.group(1).strip()):
-            extracted.add(m.group(1).strip())
+        fpath = safe_normpath(m.group(1).strip())
+        if fpath and os.path.isfile(fpath):
+            extracted.add(fpath)
     for m in re.finditer(r"([a-zA-Z0-9_\-/\.]+\.(?:rs|ts|tsx|js|jsx|py|go|toml|json)):(\d+)", error_log):
-        if os.path.isfile(m.group(1).strip()):
-            extracted.add(m.group(1).strip())
+        fpath = safe_normpath(m.group(1).strip())
+        if fpath and os.path.isfile(fpath):
+            extracted.add(fpath)
     return list(extracted)
 
 

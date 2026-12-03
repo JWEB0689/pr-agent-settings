@@ -47,12 +47,18 @@ def branch_for_run(workflow_name: str, run_id: str) -> str:
 
 def gh(method: str, path: str, payload=None):
     req = urllib.request.Request(API + path, method=method)
-    req.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
+    token = os.environ.get("GH_TOKEN", "")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Accept", "application/vnd.github+json")
     data = json.dumps(payload).encode() if payload is not None else None
     if data: req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, data=data) as r:
-        return json.loads(r.read() or b"{}")
+    try:
+        with urllib.request.urlopen(req, data=data) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="ignore")
+        raise RuntimeError(f"GitHub API HTTP {e.code} for {method} {path}: {body}") from e
 
 def open_pr_exists(repo: str, branch: str) -> bool:
     if os.environ.get("DRY_RUN") == "1":
