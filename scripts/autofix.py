@@ -118,10 +118,11 @@ def read_file_context(paths):
     """Map of path -> full contents for existing, reasonably-sized files."""
     contexts = {}
     for f in paths:
-        if os.path.isfile(f) and os.path.getsize(f) < MAX_FILE_BYTES:
+        norm = safe_normpath(f)
+        if norm and os.path.isfile(norm) and os.path.getsize(norm) < MAX_FILE_BYTES:
             try:
-                with open(f, "r", encoding="utf-8", errors="ignore") as fh:
-                    contexts[f] = fh.read()
+                with open(norm, "r", encoding="utf-8", errors="ignore") as fh:
+                    contexts[norm] = fh.read()
             except Exception:
                 pass
         if len(contexts) >= MAX_CONTEXT_FILES:
@@ -439,14 +440,20 @@ def apply_repair_files(repair_result, allowed_paths):
     for item in repair_result["files"]:
         fpath, fcontent = item.get("path"), item.get("content")
         reps = item.get("replacements")
-        if fpath and fcontent is None and reps:
+        if not fpath:
+            continue
+        norm = safe_normpath(fpath)
+        if norm is None:
+            print(f"Warning: rejected insecure path: {fpath}")
+            continue
+        if fcontent is None and reps:
             # Cheap path: exact search/replace against the existing file.
             # Every "old" must occur exactly once; any miss rejects the
             # whole file rather than writing a half-applied fix.
             try:
-                with open(fpath, encoding="utf-8") as fh: cur = fh.read()
+                with open(norm, encoding="utf-8") as fh: cur = fh.read()
             except OSError:
-                print(f"Warning: replacements for unreadable file skipped: {fpath}")
+                print(f"Warning: replacements for unreadable file skipped: {norm}")
                 continue
             ok = True
             for r in reps:
@@ -455,14 +462,10 @@ def apply_repair_files(repair_result, allowed_paths):
                     ok = False; break
                 cur = cur.replace(old_t, new_t)
             if not ok:
-                print(f"Warning: replacement did not match exactly once, file skipped: {fpath}")
+                print(f"Warning: replacement did not match exactly once, file skipped: {norm}")
                 continue
-            item = dict(item); fcontent = cur
-        if not fpath or fcontent is None:
-            continue
-        norm = safe_normpath(fpath)
-        if norm is None:
-            print(f"Warning: rejected insecure path: {fpath}")
+            fcontent = cur
+        if fcontent is None:
             continue
         if allowed_paths is not None and norm not in allowed_paths:
             print(f"Warning: rejected out-of-scope path: {norm}")
@@ -797,11 +800,13 @@ def extract_relevant_files_from_error(error_log):
     """File paths mentioned in compiler/runtime errors."""
     extracted = set()
     for m in re.finditer(r"-->\s+([a-zA-Z0-9_\-/\.]+\.\w+):(\d+)", error_log):
-        if os.path.isfile(m.group(1).strip()):
-            extracted.add(m.group(1).strip())
+        fpath = safe_normpath(m.group(1).strip())
+        if fpath and os.path.isfile(fpath):
+            extracted.add(fpath)
     for m in re.finditer(r"([a-zA-Z0-9_\-/\.]+\.(?:rs|ts|tsx|js|jsx|py|go|toml|json)):(\d+)", error_log):
-        if os.path.isfile(m.group(1).strip()):
-            extracted.add(m.group(1).strip())
+        fpath = safe_normpath(m.group(1).strip())
+        if fpath and os.path.isfile(fpath):
+            extracted.add(fpath)
     return list(extracted)
 
 

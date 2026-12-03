@@ -95,19 +95,29 @@ def call_gemini(api_key, model, prompt):
     if os.environ.get("GEMINI_SERVICE_TIER"):
         payload["serviceTier"] = os.environ["GEMINI_SERVICE_TIER"]
     body_bytes = json.dumps(payload).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
     for candidate in candidates:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{candidate}:generateContent?key={api_key}"
+            f"{candidate}:generateContent"
         )
-        req = urllib.request.Request(
-            url, data=body_bytes, headers={"Content-Type": "application/json"}
-        )
+        req = urllib.request.Request(url, data=body_bytes, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                if not parts or "text" not in parts[0]:
+                    continue
+                text = parts[0]["text"].strip()
+                if text.startswith("```"):
+                    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
                 return json.loads(text)
+        except urllib.error.HTTPError as e:
+            err = e.read().decode("utf-8", errors="ignore")[:300]
+            print(f"Gemini HTTP {e.code} on {candidate}: {err}", file=sys.stderr)
         except Exception as e:
             print(f"Gemini error on {candidate}: {e}", file=sys.stderr)
     return None
@@ -168,10 +178,14 @@ def render_summary_comment(repo, pr_number, pr_files, analysis):
     s = analysis.get("summary") or {}
     headline = html.escape(s.get("headline") or "Pull request changes summary")
     pr_types = s.get("pr_types") or ["✨ Enhancement"]
+    if isinstance(pr_types, str):
+        pr_types = [pr_types]
     effort = s.get("effort") or "🕐 10-20 Minutes"
     badges = " ".join(f"<code>{html.escape(b)}</code>" for b in pr_types + [effort])
 
     ai_bullets = s.get("ai_description") or ["Updates repository files as shown in the diff."]
+    if isinstance(ai_bullets, str):
+        ai_bullets = [ai_bullets]
     bullets_text = "\n".join(
         f"• {html.escape(b.lstrip('•-* ').strip())}" for b in ai_bullets
     )
@@ -229,9 +243,12 @@ def render_summary_comment(repo, pr_number, pr_files, analysis):
             f_add = file_meta[fn].get("additions", 0)
             f_del = file_meta[fn].get("deletions", 0)
             ftitle = html.escape(info.get("title") or f"Update {os.path.basename(fn)}")
+            raw_bullets = info.get("bullets") or [f"Updates {fn}."]
+            if isinstance(raw_bullets, str):
+                raw_bullets = [raw_bullets]
             fbullets = "\n".join(
                 f"• {html.escape(b.lstrip('•-* ').strip())}"
-                for b in (info.get("bullets") or [f"Updates {fn}."])
+                for b in raw_bullets
             )
             anchor = diff_anchor(fn)
             diff_url = f"https://github.com/{repo}/pull/{pr_number}/files#diff-{anchor}"
@@ -335,6 +352,8 @@ def render_summary_comment(repo, pr_number, pr_files, analysis):
 def render_review_comment(repo, pr_number, head_sha, analysis):
     rev = analysis.get("review") or {}
     findings = rev.get("findings") or []
+    if isinstance(findings, dict):
+        findings = [findings]
 
     bugs = sum(1 for f in findings if "bug" in (f.get("category") or "").lower())
     rules = sum(1 for f in findings if "rule" in (f.get("category") or "").lower())
@@ -349,7 +368,10 @@ def render_review_comment(repo, pr_number, head_sha, analysis):
         f"<code>📎 Requirement gaps ({gaps})</code>"
     )
 
-    tip = TIPS[int(pr_number or 0) % len(TIPS)]
+    try:
+        tip = TIPS[int(pr_number) % len(TIPS)]
+    except (ValueError, TypeError):
+        tip = TIPS[0]
 
     if not findings:
         body_core = f"""<img src="{MUSE_CAT_URL}" width="18%" alt="Gemini Muse Cat">
@@ -599,7 +621,7 @@ def cleanup_legacy_pr_agent_comments(repo, existing_comments):
 
 def post_inline_suggestions(repo, pr_number, head_sha, findings, pr_files):
     """Post inline GitHub ```suggestion comments for findings on changed lines."""
-    if not findings:
+    if not findings or not head_sha:
         return
     valid_files = {f["filename"] for f in pr_files}
     comments = []
