@@ -60,6 +60,20 @@ def open_pr_exists(repo: str, branch: str) -> bool:
     prs = gh("GET", f"/repos/{repo}/pulls?state=open&head={repo.split('/')[0]}:{branch}")
     return len(prs) > 0
 
+def open_pr_for_prefix(repo: str, prefix: str):
+    """First open PR whose head branch starts with prefix, or None.
+    Failure-mode branches embed the run id, so the exact-branch guard
+    never dedupes repeat failures of the same workflow — pr-agent got
+    24 open PRs for one filelock workflow by Dec 8 2026. One open
+    auto-PR per failing workflow (or per issue) is the policy."""
+    if os.environ.get("DRY_RUN") == "1":
+        return None
+    prs = gh("GET", f"/repos/{repo}/pulls?state=open&per_page=100")
+    for pr in prs or []:
+        if (pr.get("head") or {}).get("ref", "").startswith(prefix):
+            return pr
+    return None
+
 DEFAULT_FALLBACKS = "gemini-2.5-flash,gemini-flash-lite-latest"
 LAST_MODEL_USED = ""
 
@@ -344,6 +358,14 @@ def main() -> int:
 
     if open_pr_exists(repo, branch):
         print(f"Duplicate guard: open PR already exists for {branch}"); return 0
+    if mode == "failure":
+        prefix = f"autofix/run-{slugify(os.environ.get('WORKFLOW_NAME', 'workflow'))}-"
+    else:
+        prefix = f"autofix/issue-{os.environ.get('ISSUE_NUMBER', '0')}-"
+    existing = open_pr_for_prefix(repo, prefix)
+    if existing:
+        print(f"Duplicate guard: open PR #{existing.get('number')} already covers {prefix}* "
+              f"({existing.get('html_url')}) — skipping this run."); return 0
 
     print(f"mode={mode} repo={repo} branch={branch}")
     if os.environ.get("DRY_RUN") == "1":
