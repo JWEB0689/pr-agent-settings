@@ -1,481 +1,337 @@
 #!/usr/bin/env python3
-"""
-Auto-PR Creator — original engine written for Jeremy, Nov 26 2026.
+"""Create a GitHub Pull Request automatically from an issue or failed workflow run."""
 
-Modes:
-  issue   — a GitHub Issue (opened, or labelled `auto-pr` / `autofix`) becomes
-            a fix branch + PR. Body/comments are the spec.
-  failure — ANY workflow run that completes with failure on the default
-            branch (push, schedule, workflow_dispatch, PR merge, etc.)
-            becomes a fix branch + PR. Extends the old scheduled-only mode.
+from __future__ import annotations
 
-Guardrails (same as Jeremy's existing system):
-  - Never pushes to the default branch, never merges.
-  - Never opens a duplicate PR for the same issue / run.
-  - Skips infra failures (no runner, rate limit, disk full, cancelled infra).
-  - Caps scope: Gemini is asked only for files implicated by the issue/logs.
-  - Verifies with the repo's test command when discoverable; on a genuine
-    test failure it rolls back and opens no PR. Missing test runner =
-    land unverified with a warning (fixed Nov 25 rule).
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
 
-Env: GH_TOKEN, GEMINI_API_KEY, GEMINI_MODEL, REPO, MODE,
-     ISSUE_NUMBER (issue mode), RUN_ID / WORKFLOW_NAME / RUN_URL / HEAD_SHA (failure mode),
-     DRY_RUN=1 for local tests (no GitHub writes, no Gemini call).
-"""
-import ast, json, os, re, subprocess, sys, time, urllib.request, urllib.error
-
-API = "https://api.github.com"
-INFRA_PATTERNS = [
-    r"no runner", r"runner.*not found", r"rate limit", r"disk.*full",
-    r"no space left", r"service unavailable", r"internal error.*github",
-    r"the operation was canceled", r"missing.*secret", r"permission denied.*token",
-]
-
-def slugify(text: str, limit: int = 30) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", (text or "fix").lower()).strip("-")
-    return (s[:limit].rstrip("-") or "fix")
-
-def is_infra_failure(text: str) -> bool:
-    t = (text or "").lower()
-    return any(re.search(p, t) for p in INFRA_PATTERNS)
-
-def branch_for_issue(issue_number: int, title: str) -> str:
-    return f"autofix/issue-{issue_number}-{slugify(title)}"
-
-def branch_for_run(workflow_name: str, run_id: str) -> str:
-    return f"autofix/run-{slugify(workflow_name)}-{str(run_id)[-6:]}"
-
-def gh(method: str, path: str, payload=None):
-    req = urllib.request.Request(API + path, method=method)
-    req.add_header("Authorization", f"Bearer {os.environ['GH_TOKEN']}")
-    req.add_header("Accept", "application/vnd.github+json")
-    data = json.dumps(payload).encode() if payload is not None else None
-    if data: req.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(req, data=data) as r:
-        return json.loads(r.read() or b"{}")
-
-def open_pr_exists(repo: str, branch: str) -> bool:
-    if os.environ.get("DRY_RUN") == "1":
-        return False
-    prs = gh("GET", f"/repos/{repo}/pulls?state=open&head={repo.split('/')[0]}:{branch}")
-    return len(prs) > 0
-
-def open_pr_for_prefix(repo: str, prefix: str):
-    """First open PR whose head branch starts with prefix, or None.
-    Failure-mode branches embed the run id, so the exact-branch guard
-    never dedupes repeat failures of the same workflow — pr-agent got
-    24 open PRs for one filelock workflow by Dec 8 2026. One open
-    auto-PR per failing workflow (or per issue) is the policy."""
-    if os.environ.get("DRY_RUN") == "1":
-        return None
-    prs = gh("GET", f"/repos/{repo}/pulls?state=open&per_page=100")
-    for pr in prs or []:
-        if (pr.get("head") or {}).get("ref", "").startswith(prefix):
-            return pr
-    return None
-
-DEFAULT_FALLBACKS = "gemini-2.5-flash,gemini-flash-lite-latest"
-LAST_MODEL_USED = ""
-
-def model_chain(first_model: str | None = None) -> list:
-    primary = first_model or os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
-    fallbacks = os.environ.get("GEMINI_FALLBACK_MODELS", DEFAULT_FALLBACKS)
-    chain = [primary] + [m.strip() for m in fallbacks.split(",") if m.strip()]
-    return list(dict.fromkeys(chain))
-
-def call_gemini(prompt: str, first_model: str | None = None) -> str:
-    """Return raw model text. Caller parses file blocks. No key / dry-run -> ''.
-    Per-model retries (timeouts / 429 / 5xx, backoff), then falls back to the
-    next model in the chain — gemini-3.8-flash has been shedding load with
-    503s while other models stay healthy. A model the key can't use (404/400)
-    is skipped immediately; auth failure (401/403) aborts. Total failure
-    returns '' so the caller takes its existing no-fix path."""
-    global LAST_MODEL_USED
-    key = os.environ.get("GEMINI_API_KEY", "")
-    if not key or os.environ.get("DRY_RUN") == "1":
-        return ""
-    timeout = float(os.environ.get("GEMINI_TIMEOUT", "300"))
-    attempts = int(os.environ.get("GEMINI_ATTEMPTS", "5"))
-    body = {"contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"maxOutputTokens": int(os.environ.get("GEMINI_MAX_OUTPUT", "8192"))}}
-    if os.environ.get("GEMINI_SERVICE_TIER"):
-        body["serviceTier"] = os.environ["GEMINI_SERVICE_TIER"]
-    failures = []
-    for model in model_chain(first_model):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-        last = None
-        for attempt in range(attempts):
-            req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST")
-            req.add_header("Content-Type", "application/json")
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    data = json.loads(r.read())
-                if model != model_chain(first_model)[0]:
-                    print(f"Gemini answered via fallback model {model}")
-                LAST_MODEL_USED = model
-                return data["candidates"][0]["content"]["parts"][0]["text"]
-            except urllib.error.HTTPError as e:
-                last = e
-                if e.code in (401, 403):
-                    print(f"Gemini HTTP {e.code} (auth) on {model} — chain aborted"); return ""
-                if e.code in (400, 404):
-                    print(f"{model} unusable (HTTP {e.code}); moving to next model"); break
-                if e.code not in (429, 500, 502, 503, 504):
-                    print(f"Gemini HTTP {e.code} on {model} — giving up"); return ""
-            except (TimeoutError, urllib.error.URLError, OSError) as e:
-                last = e
-            if attempt < attempts - 1:
-                wait = min(15 * (2 ** attempt), 120)
-                print(f"{model} attempt {attempt + 1} failed ({type(last).__name__}: {last}); retrying in {wait}s", flush=True)
-                time.sleep(wait)
-        failures.append(f"{model}: {type(last).__name__}: {last}")
-        print(f"{model} exhausted; trying next model in chain")
-    print("All models in fallback chain failed — " + " | ".join(failures))
-    return ""
-
-def parse_file_blocks(text: str):
-    """Model output format:  FILE: path\\n```\\n...\\n```  blocks."""
-    out = []
-    for m in re.finditer(r"FILE:\s*(\S+)\s*\n```[^\n]*\n(.*?)```", text or "", re.S):
-        path, content = m.group(1).strip(), m.group(2)
-        if path.startswith("/") or ".." in path.split("/"):
-            continue
-        out.append((path, content))
-    return out
-
-CONTEXT_EXTS = (".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".c", ".h", ".cpp",
-                ".go", ".java", ".rb", ".sh", ".yml", ".yaml", ".toml", ".json",
-                ".txt", ".md", ".cfg", ".ini")
+MAX_LOG_CHARS = 12_000
+MAX_FILE_CHARS = 4_000
 MAX_CONTEXT_FILES = 8
-MAX_CONTEXT_CHARS = 30_000
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
-def extract_paths(text: str):
-    """Path-like tokens from logs/issue text: quoted or bare, with optional
-    :line suffixes and ./ or /workspace/ prefixes stripped by the caller."""
-    out = []
-    pat = re.compile(r"[\"']?((?:[\w.\-]+/)+[\w.\-]+\.[A-Za-z0-9]{1,5}|[\w.\-]+\.[A-Za-z0-9]{1,5})(?::\d+(?::\d+)?)?[\"']?")
-    for m in pat.finditer(text or ""):
-        p = m.group(1)
-        if p.endswith(CONTEXT_EXTS) and p not in out:
-            out.append(p)
-    return out
 
-def _norm_candidate(p: str):
-    """Map a log path to a repo-relative path that exists, or None."""
-    p = p.strip().lstrip("./")
-    for marker in ("/workspace/", "/repo/", "repo/"):
-        if marker in p: p = p.split(marker, 1)[1]
-    if p.startswith("/") or ".." in p.split("/"): return None
-    if os.path.isfile(p): return p
-    # logs often carry runner paths; try suffix matches against the tree
-    parts = p.split("/")
-    for i in range(1, len(parts)):
-        cand = "/".join(parts[i:])
-        if os.path.isfile(cand): return cand
-    return None
+def run(cmd: list[str], *, check: bool = True) -> str:
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if check and proc.returncode != 0:
+        raise RuntimeError(
+            f"Command failed ({proc.returncode}): {' '.join(cmd)}\n{proc.stderr.strip()}"
+        )
+    return proc.stdout.strip()
 
-def gather_context(source_text: str, extra_paths=()):
-    """Grounding (Nov 27 2026): the files this failure/issue actually
-    implicates — paths named in the logs, plus (failure mode) the files
-    changed by the failed commit and dependency manifests. Returns
-    {relpath: content} capped so the prompt stays cheap."""
-    candidates = []
-    for p in list(extra_paths) + extract_paths(source_text):
-        rel = _norm_candidate(p)
-        if rel and rel not in candidates: candidates.append(rel)
-    ctx, total = {}, 0
-    for rel in candidates[:MAX_CONTEXT_FILES]:
-        try:
-            with open(rel, errors="ignore") as fh: content = fh.read()
-        except OSError: continue
-        content = content[:8000]
-        if total + len(content) > MAX_CONTEXT_CHARS: break
-        ctx[rel] = content; total += len(content)
-    return ctx
 
-def skeleton(rel: str, content: str) -> str:
-    """Compact per-file skeleton for triage: imports + definition lines.
-    Same builder as repo_improve's — local and free."""
-    lines = content.splitlines()
-    picked = []
-    if rel.endswith(".py"):
-        try:
-            tree = ast.parse(content)
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.Import, ast.ImportFrom)):
-                    picked.append(lines[node.lineno - 1].strip())
-                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    picked.append(lines[node.lineno - 1].strip())
-        except SyntaxError:
-            picked = []
-    if not picked:
-        pat = re.compile(r"^\s*(import |from |#include|fn |pub fn |func |function |class |def |export |const \w+ = \(|type \w+|interface )")
-        picked = [ln.strip() for ln in lines if pat.match(ln)]
-    head = f"{rel} ({len(lines)} lines)"
-    body = "\n".join(picked[:40])
-    return (head + "\n" + body)[:1200]
+def safe_repo_path(
+    repo_root: Path, rel_path: str, *, allow_workflow_edits: bool = True
+) -> Path:
+    if not rel_path or rel_path.startswith("/") or rel_path.startswith("\\"):
+        raise ValueError(f"Unsafe path: {rel_path!r}")
+    root = repo_root.resolve()
+    target = (root / rel_path).resolve()
+    if root != target and root not in target.parents:
+        raise ValueError(f"Path escapes repository root: {rel_path!r}")
+    rel_parts = target.relative_to(root).parts
+    if not rel_parts or rel_parts[0] == ".git":
+        raise ValueError(f"Refusing to modify internal path: {rel_path!r}")
+    if (
+        not allow_workflow_edits
+        and len(rel_parts) >= 2
+        and rel_parts[0] == ".github"
+        and rel_parts[1] == "workflows"
+    ):
+        raise ValueError(
+            f"Refusing to modify workflow file {rel_path!r} without AUTO_PR_TOKEN"
+        )
+    return target
 
-_TRIAGE_SKIP_DIRS = {".git", "node_modules", "vendor", "dist", "build", "target",
-                     "__pycache__", ".venv", "venv", ".next", "out", "coverage"}
 
-def triage_context(source_text: str):
-    """Grounding fallback for when nothing is named in the issue/logs:
-    skeleton-scan the repo, let a cheap model pick the files this problem
-    most likely touches, and ground on their real contents. Returns {}
-    when triage finds nothing (caller then uses the blind prompt)."""
-    files = []
-    for dirpath, dirnames, filenames in os.walk("."):
-        dirnames[:] = [d for d in dirnames if d not in _TRIAGE_SKIP_DIRS]
-        for name in filenames:
-            rel = os.path.relpath(os.path.join(dirpath, name), ".")
-            if not rel.endswith(CONTEXT_EXTS): continue
-            try: size = os.path.getsize(rel)
-            except OSError: continue
-            if 0 < size <= 200_000: files.append(rel)
-    files.sort()
-    if not files: return {}
-    skels, total = [], 0
-    for rel in files[:80]:
-        try:
-            with open(rel, errors="ignore") as fh: content = fh.read()
-        except OSError: continue
-        s = skeleton(rel, content)
-        if total + len(s) > 60_000: break
-        skels.append(s); total += len(s)
-    if not skels: return {}
-    prompt = ("A code problem is described below. Below the problem are SKELETONS "
-              "(imports + signatures) of the repository's files. Pick the files MOST "
-              "likely to contain the cause or the fix. Reply with ONLY one picked path "
-              f"per line, at most {MAX_CONTEXT_FILES} paths, no explanations.\n\n"
-              "--- PROBLEM ---\n" + source_text[:6000] + "\n\n--- SKELETONS ---\n" + "\n\n".join(skels))
-    reply = call_gemini(prompt, first_model=os.environ.get("GEMINI_TRIAGE_MODEL", "gemini-2.5-flash"))
-    if not reply: return {}
-    picked = []
-    for ln in reply.splitlines():
-        cand = ln.strip().strip("`*- ")
-        rel = _norm_candidate(cand)
-        if rel and rel not in picked: picked.append(rel)
-    if not picked: return {}
-    print(f"  triage picked {len(picked)} file(s) for grounding: {', '.join(picked)}")
-    return gather_context("", extra_paths=picked)
+def extract_mentioned_files(
+    text: str, tracked_files: list[str], limit: int = MAX_CONTEXT_FILES
+) -> list[str]:
+    selected: list[str] = []
+    seen: set[str] = set()
+    by_basename: dict[str, list[str]] = {}
+    for f in tracked_files:
+        by_basename.setdefault(Path(f).name, []).append(f)
 
-def failed_commit_files():
-    """Files changed by HEAD (the failed commit in failure mode)."""
+    # First pass: exact relative path matches in the issue or failure log.
+    for f in tracked_files:
+        if f in text and f not in seen:
+            selected.append(f)
+            seen.add(f)
+            if len(selected) >= limit:
+                return selected
+
+    # Second pass: unique basename matches (e.g. stack traces showing only filename).
+    tokens = set(re.findall(r"[A-Za-z0-9_.-]+\.[A-Za-z0-9]+", text))
+    for token in sorted(tokens):
+        matches = by_basename.get(token, [])
+        if len(matches) == 1 and matches[0] not in seen:
+            selected.append(matches[0])
+            seen.add(matches[0])
+            if len(selected) >= limit:
+                return selected
+    return selected
+
+
+def parse_llm_json(raw: str) -> dict:
+    cleaned = raw.strip()
+    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.DOTALL)
+    if fence:
+        cleaned = fence.group(1).strip()
+    data = json.loads(cleaned)
+    if not isinstance(data, dict) or not isinstance(data.get("changes"), list):
+        raise ValueError("LLM response must be a JSON object with a 'changes' list")
+    for item in data["changes"]:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("path"), str)
+            or not isinstance(item.get("content"), str)
+        ):
+            raise ValueError("Each change must contain string 'path' and 'content'")
+    return data
+
+
+def apply_changes(
+    repo_root: Path, changes: list[dict], *, allow_workflow_edits: bool = True
+) -> list[str]:
+    written: list[str] = []
+    # Validate all paths before writing anything so a bad entry leaves disk untouched.
+    targets = [
+        (
+            safe_repo_path(repo_root, c["path"], allow_workflow_edits=allow_workflow_edits),
+            c["content"],
+            c["path"],
+        )
+        for c in changes
+    ]
+    for target, content, rel_path in targets:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        written.append(rel_path)
+    return written
+
+
+def fetch_context(
+    event_name: str, issue_number: str, run_id: str
+) -> tuple[str, str, str, str]:
+    if issue_number:
+        raw = run(
+            [
+                "gh",
+                "issue",
+                "view",
+                issue_number,
+                "--json",
+                "number,title,body,labels,comments",
+            ]
+        )
+        issue = json.loads(raw)
+        comments = "\n\n".join(
+            f"- {c.get('author', {}).get('login', 'user')}: {c.get('body', '')}"
+            for c in issue.get("comments", [])
+        )
+        context = (
+            f"GitHub Issue #{issue['number']}: {issue['title']}\n\n"
+            f"Description:\n{issue.get('body') or '(empty)'}\n\n"
+            f"Comments:\n{comments or '(none)'}"
+        )
+        branch = f"auto-pr/issue-{issue['number']}"
+        title = f"fix: resolve #{issue['number']} ({issue['title'][:60]})"
+        footer = f"Closes #{issue['number']}"
+        return branch, title, footer, context
+
+    if run_id:
+        raw = run(
+            [
+                "gh",
+                "run",
+                "view",
+                run_id,
+                "--json",
+                "databaseId,name,url,headBranch,headSha,conclusion",
+            ]
+        )
+        meta = json.loads(raw)
+        failed_log = run(["gh", "run", "view", run_id, "--log-failed"], check=False)
+        if len(failed_log) > MAX_LOG_CHARS:
+            failed_log = "...[truncated]...\n" + failed_log[-MAX_LOG_CHARS:]
+        context = (
+            f"Failed GitHub Actions Workflow: {meta.get('name')} (run {run_id})\n"
+            f"Branch: {meta.get('headBranch')} | Commit: {meta.get('headSha')}\n"
+            f"URL: {meta.get('url')}\n\n"
+            f"Failed Job Logs:\n{failed_log or '(no failed log output captured)'}"
+        )
+        branch = f"auto-pr/run-{run_id}"
+        title = f"fix: repair failed workflow {meta.get('name', run_id)}"
+        footer = f"Addresses failed workflow run: {meta.get('url', run_id)}"
+        return branch, title, footer, context
+
+    raise SystemExit(
+        f"No ISSUE_NUMBER or WORKFLOW_RUN_ID provided for event {event_name!r}."
+    )
+
+
+def call_llm(
+    base_url: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    *,
+    allow_workflow_edits: bool = True,
+) -> dict:
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    wf_rule = (
+        ""
+        if allow_workflow_edits
+        else " Do NOT modify files under .github/workflows/ (if the only fix requires editing a workflow file, return an empty changes list)."
+    )
+    # shortcut: replaces full file contents from LLM output; switch to unified diff patching for very large files
+    payload = {
+        "model": model,
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You are an automated software engineer fixing a GitHub issue or CI failure. "
+                    "Return ONLY valid JSON with keys: "
+                    '"summary" (short markdown explanation of the root cause and fix) and '
+                    '"changes" (list of {"path": "relative/file/path", "content": "full updated file text"}). '
+                    f"Make the smallest complete fix.{wf_rule} "
+                    "If you cannot safely fix it, return an empty changes list."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "github-auto-pr/1.0",
+        },
+        method="POST",
+    )
     try:
-        out = subprocess.run(["git", "show", "--pretty=", "--name-only", "HEAD"],
-                             capture_output=True, text=True, timeout=15)
-        return [ln.strip() for ln in out.stdout.splitlines() if ln.strip()]
-    except Exception:
-        return []
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"LLM API error {exc.code}: {detail[:500]}") from exc
+    content = body["choices"][0]["message"]["content"]
+    return parse_llm_json(content)
 
-def parse_patch_blocks(text: str):
-    """PATCH: path blocks with <<<<<<< SEARCH / ======= / >>>>>>> REPLACE."""
-    out, order = {}, []
-    pat = re.compile(r"PATCH:\s*(\S+)\s*\n<<<<<<< SEARCH\n(.*?)\n=======\n(.*?)\n>>>>>>> REPLACE", re.S)
-    for m in pat.finditer(text or ""):
-        path = m.group(1).strip()
-        if path.startswith("/") or ".." in path.split("/"): continue
-        if path not in out: out[path] = []; order.append(path)
-        out[path].append((m.group(2), m.group(3)))
-    return [(p, out[p]) for p in order]
 
-def apply_patch(content: str, pairs):
-    """Every SEARCH must match exactly once; returns new content or None."""
-    for old, new in pairs:
-        if content.count(old) != 1: return None
-        content = content.replace(old, new)
-    return content
+def build_prompt(repo_root: Path, problem_context: str) -> str:
+    tracked = run(["git", "ls-files"]).splitlines()
+    mentioned = extract_mentioned_files(problem_context, tracked)
+    snippets = []
+    for rel in mentioned:
+        path = repo_root / rel
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")[:MAX_FILE_CHARS]
+            snippets.append(f"### {rel}\n```\n{text}\n```")
 
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_TS_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z\s+")
+    file_tree = "\n".join(tracked[:200])
+    return (
+        f"## Problem Report\n{problem_context}\n\n"
+        f"## Repository Files (up to 200)\n{file_tree}\n\n"
+        f"## Relevant File Contents\n"
+        + ("\n\n".join(snippets) if snippets else "(none matched automatically)")
+    )
 
-def compress_log(text: str) -> str:
-    """RTK-style log compression before logs are sent to the model: strip
-    ANSI codes and per-line timestamps, collapse consecutive duplicate lines
-    (xN), drop blank runs. Failure logs are mostly repetition — this cuts
-    input tokens hard without losing the error signal."""
-    out, prev, run = [], None, 0
-    def flush():
-        if run > 1: out.append(f"  ... (previous line repeated x{run})")
-    for raw in text.splitlines():
-        line = _TS_PREFIX.sub("", _ANSI.sub("", raw)).rstrip()
-        if not line:
-            continue
-        if line == prev:
-            run += 1; continue
-        flush(); out.append(line); prev, run = line, 1
-    flush()
-    return "\n".join(out)
 
-def default_base(repo: str) -> str:
-    """PR base branch: BASE_BRANCH env wins; otherwise the repo's actual
-    default branch from the API (hardcoding 'main' 422s on master-default
-    repos — DeNoiser, Nov 27 2026); 'main' only as a last resort."""
-    env = os.environ.get("BASE_BRANCH")
-    if env: return env
-    try:
-        info = gh("GET", f"/repos/{repo}")
-        if info and info.get("default_branch"): return info["default_branch"]
-    except Exception: pass
-    return "main"
+def open_or_update_pr(branch: str, title: str, body: str, draft: bool) -> str:
+    run(["git", "config", "user.name", "github-actions[bot]"])
+    run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
+    run(["git", "checkout", "-B", branch])
+    run(["git", "add", "-A"])
 
-def push_branch(branch, cwd=None):
-    """Push a bot-owned branch. Branch names are deterministic
-    (autofix/issue-<N>-..., autofix/run-...), so a stale branch from an
-    earlier attempt makes a plain push non-fast-forward and kills the
-    run. Retry once with --force-with-lease pinned to the remote sha
-    just observed — a human push racing us still blocks the overwrite."""
-    kw = {"cwd": cwd} if cwd else {}
-    try:
-        subprocess.run(["git", "push", "origin", branch], check=True, **kw); return
-    except subprocess.CalledProcessError:
-        out = subprocess.run(["git", "ls-remote", "origin", branch],
-                             capture_output=True, text=True, **kw)
-        sha = out.stdout.split()[0] if out.stdout.strip() else ""
-        if not sha: raise
-        print(f"  remote branch {branch} already exists (stale attempt) — force-with-lease push")
-        subprocess.run(["git", "push", f"--force-with-lease={branch}:{sha}", "origin", branch],
-                       check=True, **kw)
+    if not run(["git", "status", "--porcelain"]):
+        print("No effective file changes after applying patch; skipping PR.")
+        return ""
+
+    run(["git", "commit", "-m", title])
+    run(["git", "push", "--force-with-lease", "-u", "origin", branch])
+
+    existing = json.loads(
+        run(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url"])
+    )
+    if existing:
+        pr_url = existing[0]["url"]
+        print(f"Updated existing PR: {pr_url}")
+        return pr_url
+
+    cmd = ["gh", "pr", "create", "--head", branch, "--title", title, "--body", body]
+    if draft:
+        cmd.append("--draft")
+    pr_url = run(cmd)
+    print(f"Created PR: {pr_url}")
+    return pr_url
+
 
 def main() -> int:
-    mode = os.environ.get("MODE", "")
-    repo = os.environ.get("REPO", "")
-    if mode not in ("issue", "failure") or not repo:
-        print("MODE must be issue|failure and REPO must be set", file=sys.stderr); return 2
+    parser = argparse.ArgumentParser(description="Automated GitHub PR creator")
+    parser.add_argument("--dry-run", action="store_true", help="Generate and print changes without pushing or opening a PR")
+    args = parser.parse_args()
 
-    if mode == "issue":
-        num = int(os.environ.get("ISSUE_NUMBER", "0") or 0)
-        title = os.environ.get("ISSUE_TITLE", "issue fix")
-        branch = branch_for_issue(num, title)
-        source = f"Issue #{num}: {title}\n\n{os.environ.get('ISSUE_BODY','')}"
-    else:
-        branch = branch_for_run(os.environ.get("WORKFLOW_NAME","workflow"), os.environ.get("RUN_ID","0"))
-        logs = os.environ.get("FAILURE_LOGS", "")
-        if is_infra_failure(logs):
-            print("Infra failure — skipping, no PR."); return 0
-        source = (f"Workflow '{os.environ.get('WORKFLOW_NAME')}' failed. "
-                  f"Run: {os.environ.get('RUN_URL','')}\n\nLogs (tail, compressed):\n{compress_log(logs)[-12000:]}")
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        print("Error: GEMINI_API_KEY secret is not set.", file=sys.stderr)
+        return 1
 
-    if open_pr_exists(repo, branch):
-        print(f"Duplicate guard: open PR already exists for {branch}"); return 0
-    if mode == "failure":
-        prefix = f"autofix/run-{slugify(os.environ.get('WORKFLOW_NAME', 'workflow'))}-"
-    else:
-        prefix = f"autofix/issue-{os.environ.get('ISSUE_NUMBER', '0')}-"
-    existing = open_pr_for_prefix(repo, prefix)
-    if existing:
-        print(f"Duplicate guard: open PR #{existing.get('number')} already covers {prefix}* "
-              f"({existing.get('html_url')}) — skipping this run."); return 0
+    repo_root = Path.cwd()
+    event_name = os.environ.get("EVENT_NAME", "workflow_dispatch")
+    issue_number = os.environ.get("ISSUE_NUMBER", "").strip()
+    run_id = os.environ.get("WORKFLOW_RUN_ID", "").strip()
+    base_url = os.environ.get("GEMINI_BASE_URL", DEFAULT_GEMINI_BASE_URL).strip()
+    model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
+    draft = os.environ.get("AUTO_PR_DRAFT", "true").lower() != "false"
+    allow_workflow_edits = os.environ.get("ALLOW_WORKFLOW_EDITS", "false").lower() == "true"
 
-    print(f"mode={mode} repo={repo} branch={branch}")
-    if os.environ.get("DRY_RUN") == "1":
-        print("DRY_RUN: would ask Gemini for a scoped fix, verify, push branch, open PR.")
-        print(f"Source preview: {source[:300]}")
+    branch, title, footer, context = fetch_context(event_name, issue_number, run_id)
+    prompt = build_prompt(repo_root, context)
+    result = call_llm(
+        base_url, api_key, model, prompt, allow_workflow_edits=allow_workflow_edits
+    )
+
+    changes = result.get("changes", [])
+    if not allow_workflow_edits:
+        kept = [c for c in changes if not c["path"].lstrip("./").startswith(".github/workflows/")]
+        if len(kept) != len(changes):
+            print("Skipping .github/workflows/* edits because AUTO_PR_TOKEN is not configured.")
+        changes = kept
+
+    if not changes:
+        print("Model returned no applicable changes; skipping PR creation.")
         return 0
 
-    # Grounding: give the model the actual files implicated by the
-    # failure/issue instead of asking it to invent whole files from the
-    # log tail alone (the pre-grounding failure mode could not produce a
-    # reliable fix — its one real attempt generated an unrelated new
-    # workflow file). With contents in the prompt, fixes come back as
-    # cheap exact patches instead of full-file rewrites.
-    extra = []
-    if mode == "failure":
-        extra += failed_commit_files()
-        extra += [m for m in ("package.json", "pyproject.toml", "requirements.txt",
-                              "Cargo.toml", "go.mod", "Gemfile") if os.path.isfile(m)]
-    ctx = gather_context(source, extra)
-    if not ctx:
-        # Nothing named in the issue/logs — skeleton-triage the repo so the
-        # fix prompt is still grounded in real files instead of blind.
-        ctx = triage_context(source)
-    ponytail = ("Work like a lazy senior dev: fix the root cause once, reuse what the codebase, "
-                "standard library, or platform already provides, no new dependencies or abstractions, "
-                "deletion over addition. Never simplify away input validation, error handling, "
-                "security, or accessibility. ")
-    if ctx:
-        print(f"Grounded in {len(ctx)} implicated file(s): {', '.join(ctx)}")
-        contents_txt = "".join(f"\n===== {p} =====\n{c}\n" for p, c in ctx.items())
-        prompt = (
-            "You are a fix bot. The problem is below, followed by the EXACT current contents of the "
-            "files it implicates. Produce ONLY patch blocks in this exact format:\n"
-            "PATCH: relative/path\n<<<<<<< SEARCH\n<exact original lines, copied verbatim>\n=======\n"
-            "<replacement lines>\n>>>>>>> REPLACE\n"
-            "One PATCH block per edit. Only for a brand-new file use:\n"
-            "FILE: relative/path\n```\n<full new file content>\n```\n"
-            "Keep changes minimal and scoped to this problem. " + ponytail + "\n\n"
-            + source + "\n\n--- FILE CONTENTS ---" + contents_txt
-        )
-    else:
-        prompt = (
-            "You are a fix bot. Produce ONLY file blocks in this exact format for files that must change:\n"
-            "FILE: relative/path\n```\n<full new file content>\n```\n"
-            "Keep changes minimal and scoped to this problem. " + ponytail + "\n\n" + source
-        )
-    reply = call_gemini(prompt)
-    files = []
-    for path, pairs in parse_patch_blocks(reply):
-        try:
-            with open(path, errors="ignore") as fh: base = fh.read()
-        except OSError:
-            continue
-        applied = apply_patch(base, pairs)
-        if applied is None:
-            print(f"  patch for {path} did not apply cleanly — skipped")
-            continue
-        if applied != base: files.append((path, applied))
-    patched = {p for p, _ in files}
-    for path, content in parse_file_blocks(reply):
-        if path not in patched: files.append((path, content))
-    if not files:
-        print("No parseable fix from model — opening no PR."); return 0
-    # The Actions token can never push .github/workflows/* (no workflows
-    # permission — the push is rejected outright and used to kill the whole
-    # run, losing every other change). Partition those out and report them.
-    wf_skipped = [p for p, _ in files if p.startswith(".github/workflows/")]
-    files = [(p, c) for p, c in files if not p.startswith(".github/workflows/")]
-    if wf_skipped:
-        print(f"note: {len(wf_skipped)} workflow file(s) skipped (token cannot push them): {', '.join(wf_skipped)}")
-    if not files:
-        msg = (f"Auto-PR: the model proposed changes only to workflow files ({', '.join(wf_skipped)}), "
-               "which the Actions token cannot push (no `workflows` permission). No PR was opened — "
-               "those files need a token with workflows permission, or a manual edit.")
-        print(msg)
-        if mode == "issue" and os.environ.get("ISSUE_NUMBER"):
-            try: gh("POST", f"/repos/{repo}/issues/{os.environ['ISSUE_NUMBER']}/comments", {"body": msg})
-            except Exception as e: print(f"  (could not post comment: {e})")
+    summary = result.get("summary", "Automated fix generated from repository context.").strip()
+    if args.dry_run:
+        print(json.dumps({"branch": branch, "title": title, "summary": summary, "files": [c["path"] for c in changes]}, indent=2))
         return 0
-    for path, content in files:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path, "w") as f: f.write(content)
-    # Verification is handled by the caller workflow step in the full
-    # deployment (missing runner = land with warning, real failure = rollback).
-    try:
-        subprocess.run(["git", "checkout", "-b", branch], check=False)
-        subprocess.run(["git", "add", "-A"], check=True)
-        subprocess.run(["git", "-c", "user.email=autofix@muse.ai", "-c", "user.name=Auto-PR Creator",
-                        "commit", "-m", f"autofix: {branch}"], check=True)
-        push_branch(branch)
-        kind = f"Fixes #{os.environ.get('ISSUE_NUMBER')}" if mode == "issue" else f"Fixes failed run {os.environ.get('RUN_URL','')}"
-        skipped_note = ""
-        if wf_skipped:
-            skipped_note = ("\n\nSkipped (Actions token cannot push workflow files):\n"
-                            + "\n".join(f"- `{p}`" for p in wf_skipped))
-        pr = gh("POST", f"/repos/{repo}/pulls", {
-            "title": f"[auto-pr] {branch}", "head": branch,
-            "base": default_base(repo),
-            "body": f"Automated fix by Auto-PR Creator.\n\n{kind}{skipped_note}\n\nHuman review required — not auto-merged.",
-        })
-    except Exception as e:
-        # Push/PR failures must not die as a traceback.
-        msg = f"Auto-PR generated a fix but could not publish it: {type(e).__name__}: {e}. No PR was opened."
-        print(msg)
-        if mode == "issue" and os.environ.get("ISSUE_NUMBER"):
-            try: gh("POST", f"/repos/{repo}/issues/{os.environ['ISSUE_NUMBER']}/comments", {"body": msg})
-            except Exception as ce: print(f"  (could not post comment: {ce})")
-        return 0
-    print(f"Opened PR: {pr.get('html_url')}")
+
+    written = apply_changes(repo_root, changes, allow_workflow_edits=allow_workflow_edits)
+    body = (
+        f"## Summary\n{summary}\n\n"
+        f"## Files Changed\n" + "\n".join(f"- `{p}`" for p in written) + f"\n\n{footer}\n\n"
+        f"---\n*Generated automatically by Auto PR. Please review before merging.*"
+    )
+    open_or_update_pr(branch, title, body, draft)
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
