@@ -1,0 +1,113 @@
+name: Reusable Gemini Muse Auto-Merge
+
+# Central reusable workflow — the closing half of the unified loop:
+# review (pr_agent.yml) -> autofix (reusable_autofix.yml engine, run by
+# auto_merge.py when checks/findings block) -> auto-merge when green ->
+# post-merge default-branch failure -> Auto-PR fix PR -> same loop.
+# Called by each repo's pr-agent-repo-trigger.yml on CI completion and on
+# review-state updates. Cheap path first: evaluate without a checkout;
+# only check out + install toolchains when autofix actually has to run.
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        type: string
+        required: false
+        description: "PR number (discovered from the event when empty)"
+      mode:
+        type: string
+        default: "evaluate"
+        description: "evaluate | force | off"
+      model:
+        type: string
+        default: "gemini-4-hydrogen"
+        description: "Model for the autofix engine"
+    secrets:
+      GEMINI_API_KEY:
+        required: true
+      MANIFEST_AGENT_URL:
+        required: false
+      MANIFEST_AGENT_KEY:
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  checks: read
+  statuses: read
+  actions: read
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch auto-merge engine
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/auto_merge.py -o /tmp/auto_merge.py
+          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/autofix.py -o /tmp/autofix.py
+          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/qodo_review.py -o /tmp/qodo_review.py
+
+      - name: Resolve PR head (for a possible autofix checkout)
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PR_NUM="${{ inputs.pr_number }}"
+          if [ -z "$PR_NUM" ]; then
+            PR_NUM="$(jq -r '.workflow_run.pull_requests[0].number // .check_suite.pull_requests[0].number // .issue.number // .pull_request.number // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          fi
+          if [ -z "$PR_NUM" ]; then
+            HEAD_BRANCH="$(jq -r '.workflow_run.head_branch // .check_suite.head_branch // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            if [ -n "$HEAD_BRANCH" ]; then
+              PR_NUM="$(gh pr list --repo "${{ github.repository }}" --head "$HEAD_BRANCH" --state open --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+            fi
+          fi
+          echo "pr_number=$PR_NUM" >> "$GITHUB_OUTPUT"
+          if [ -n "$PR_NUM" ]; then
+            HEAD_REF="$(gh pr view "$PR_NUM" --repo "${{ github.repository }}" --json headRefName,state --jq 'select(.state=="OPEN") | .headRefName' 2>/dev/null || true)"
+            echo "head_ref=$HEAD_REF" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Checkout only when there is an open PR head to potentially fix;
+      # the engine itself decides merge / wait / autofix.
+      - name: Checkout PR branch
+        if: steps.meta.outputs.head_ref != ''
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.meta.outputs.head_ref }}
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Setup Node & Rust Toolchains
+        if: steps.meta.outputs.head_ref != ''
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+        continue-on-error: true
+
+      - name: Setup Rust Toolchain (if Cargo.toml exists)
+        if: steps.meta.outputs.head_ref != '' && hashFiles('**/Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+        continue-on-error: true
+
+      - name: Setup Python Toolchain (if pyproject/requirements exist)
+        if: steps.meta.outputs.head_ref != '' && hashFiles('**/pyproject.toml', '**/requirements.txt') != ''
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+        continue-on-error: true
+
+      - name: Evaluate auto-merge (merge / wait / autofix)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
+          MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
+          GEMINI_MODEL: ${{ inputs.model }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          AUTO_MERGE_MODE: ${{ inputs.mode }}
+        run: python3 /tmp/auto_merge.py

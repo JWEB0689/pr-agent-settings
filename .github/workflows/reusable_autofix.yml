@@ -18,7 +18,7 @@ on:
         description: "pr | scheduled"
       model:
         type: string
-        default: "gemini-3.8-flash"
+        default: "gemini-4-hydrogen"
         description: "Gemini model to use"
       pr_number:
         type: string
@@ -65,7 +65,7 @@ on:
       model:
         description: "Gemini Model"
         required: false
-        default: "gemini-3.8-flash"
+        default: "gemini-4-hydrogen"
         type: string
 
 permissions:
@@ -190,7 +190,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
           MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
-          GEMINI_MODEL: ${{ inputs.model || 'gemini-3.8-flash' }}
+          GEMINI_MODEL: ${{ inputs.model || 'gemini-4-hydrogen' }}
           MODE: ${{ steps.meta.outputs.mode }}
           TRIGGER_EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}

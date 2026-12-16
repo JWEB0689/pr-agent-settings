@@ -30,8 +30,8 @@ import sys
 import urllib.error
 import urllib.request
 
-DEFAULT_MODEL = "gemini-3.8-flash"
-FALLBACK_MODELS = ["gemini-2.5-flash"]
+DEFAULT_MODEL = "gemini-4-hydrogen"
+FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-flash-lite-latest"]
 DIFF_CAP = 60000
 DESC_START = "<!-- gemini-muse:describe:start -->"
 DESC_END = "<!-- gemini-muse:describe:end -->"
@@ -273,6 +273,7 @@ HELP_TEXT = """🤖 **Gemini Muse commands** (Jeremy's Qodo-parity reviewer, pow
 | `/improve-code-review` | Deep review pass focused on improving the code (alias of /review + /improve) |
 | `/security` | Dedicated security review + secret-pattern scan of the diff |
 | `/merge_ready` | Merge-readiness verdict: CI, conflicts, tests, description, open findings |
+| `/auto-merge [off\\|force]` | Arm/disarm auto-merge (every PR already auto-merges when green; `off` opts out, `force` merges now if checks pass) |
 | `/release_notes` | Draft release-notes entry for this PR |
 | `/generate_labels` | Apply type labels to this PR |
 | `/implement` | Apply review fixes and commit them (same engine as /sign-off) |
@@ -481,6 +482,98 @@ def do_security(repo, pr_number, api_key, model):
                         f"🛡️ **Gemini Muse — /security**\n\n**Secret-pattern scan:**\n{scan}\n\n{text}")
 
 
+def do_auto_merge(repo, pr_number, arg):
+    """`/auto-merge [off|force]` — arm/disarm the unified loop for this PR.
+    Every PR already auto-merges when green (scripts/auto_merge.py via the
+    trigger); this command is the manual override: `off` opts the PR out,
+    plain `/auto-merge` arms it (also covers no-CI repos), `force` merges
+    now if checks are green/absent even with open review findings.
+    Failing checks and conflicts are never overridden."""
+    arg = (arg or "").strip().lower()
+    if arg == "off":
+        gh_api(f"/repos/{repo}/labels", method="POST",
+               payload={"name": "muse:no-auto-merge", "color": "b60205",
+                        "description": "Gemini Muse auto-merge opt-out"})
+        gh_api(f"/repos/{repo}/issues/{pr_number}/labels", method="POST",
+               payload={"labels": ["muse:no-auto-merge"]})
+        gh_api(f"/repos/{repo}/issues/{pr_number}/labels/"
+               "muse%3Aauto-merge", method="DELETE")
+        return post_comment(repo, pr_number,
+                            "🚦 **Gemini Muse — /auto-merge off**\n\n"
+                            "This PR is opted out of auto-merge. Comment "
+                            "`/auto-merge` to re-arm it.")
+    pr = gh_api(f"/repos/{repo}/pulls/{pr_number}")
+    if not pr or pr.get("state") != "open":
+        return post_comment(repo, pr_number,
+                            "🚦 **Gemini Muse — /auto-merge**\n\n"
+                            "PR is not open — nothing to arm.")
+    gh_api(f"/repos/{repo}/issues/{pr_number}/labels/"
+           "muse%3Ano-auto-merge", method="DELETE")
+    gh_api(f"/repos/{repo}/labels", method="POST",
+           payload={"name": "muse:auto-merge", "color": "0e8a16",
+                    "description": "Gemini Muse auto-merge armed"})
+    gh_api(f"/repos/{repo}/issues/{pr_number}/labels", method="POST",
+           payload={"labels": ["muse:auto-merge"]})
+    head_sha = ((pr.get("head") or {}).get("sha")) or ""
+    checks = gh_api(f"/repos/{repo}/commits/{head_sha}/check-runs"
+                    "?per_page=100") or {}
+    bot_hints = ("pr-agent", "pr agent", "auto-fixer", "auto-pr",
+                 "auto pr", "improve", "gemini muse", "auto-merge")
+    real = [r for r in checks.get("check_runs", [])
+            if not any(h in (r.get("name") or "").lower() for h in bot_hints)]
+    failed = [r["name"] for r in real
+              if r.get("conclusion") in ("failure", "timed_out",
+                                         "cancelled", "action_required")]
+    pending = [r["name"] for r in real if r.get("status") != "completed"]
+    if pr.get("mergeable") is False:
+        return post_comment(repo, pr_number,
+                            "🚦 **Gemini Muse — /auto-merge**\n\nArmed, but "
+                            "the PR has merge conflicts. Resolve them and "
+                            "the loop merges it when green.")
+    if failed:
+        return post_comment(repo, pr_number,
+                            "🚦 **Gemini Muse — /auto-merge**\n\nArmed. "
+                            f"Failing checks ({', '.join(failed[:5])}) go to "
+                            "auto-fix on this branch; it merges when green.")
+    if pending:
+        return post_comment(repo, pr_number,
+                            "🚦 **Gemini Muse — /auto-merge**\n\nArmed — "
+                            f"waiting on {', '.join(pending[:5])}. Merges "
+                            "automatically when green.")
+    if arg != "force":
+        comments = gh_api(f"/repos/{repo}/issues/{pr_number}/comments"
+                          "?per_page=100") or []
+        blocking = []
+        for c in comments:
+            m = re.search(r"<!-- muse-state-b64:([A-Za-z0-9+/=]+) -->",
+                          c.get("body") or "")
+            if m:
+                try:
+                    state = json.loads(base64.b64decode(m.group(1)).decode())
+                    blocking = [f.get("title") or "finding"
+                                for f in state.get("findings") or []
+                                if (f.get("severity") or "Medium").capitalize()
+                                in ("High", "Medium")]
+                except Exception:
+                    blocking = []
+        if blocking:
+            return post_comment(repo, pr_number,
+                                "🚦 **Gemini Muse — /auto-merge**\n\nArmed. "
+                                "Open review findings go to auto-fix first: "
+                                + "; ".join(blocking[:3])
+                                + ". `/auto-merge force` merges anyway.")
+    merged = gh_api(f"/repos/{repo}/pulls/{pr_number}/merge", method="PUT",
+                    payload={"merge_method": "squash", "sha": head_sha,
+                             "commit_title": pr.get("title") or ""})
+    if merged and merged.get("merged"):
+        return True
+    return post_comment(repo, pr_number,
+                        "🚦 **Gemini Muse — /auto-merge**\n\nArmed and "
+                        "green, but GitHub refused the merge (branch "
+                        "protection or a race). The loop re-evaluates on "
+                        "the next CI/review update.")
+
+
 def do_merge_ready(repo, pr_number, api_key, model):
     ctx = fetch_context(repo, pr_number)
     if not ctx:
@@ -591,6 +684,9 @@ def main():
             f"Follow this instruction about the pull request: {prompt_arg}") else 1
     if low.startswith("/security"):
         return 0 if do_security(repo, pr_number, api_key, model) else 1
+    if low.startswith("/auto-merge"):
+        return 0 if do_auto_merge(repo, pr_number,
+                                   arg_of("/auto-merge")) else 1
     if low.startswith("/merge_ready"):
         return 0 if do_merge_ready(repo, pr_number, api_key, model) else 1
     if low.startswith("/release_notes"):

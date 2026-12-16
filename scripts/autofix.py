@@ -16,7 +16,7 @@ pushed to the PR branch. Never merges — Jeremy still merges.
 
 Env:
   GEMINI_API_KEY   (required) Google AI Studio key
-  GEMINI_MODEL     (default: gemini-3.8-flash)
+  GEMINI_MODEL     (default: gemini-4-hydrogen)
   REPO             owner/repo, for fetching review comments
   PR_NUMBER        PR number (for status comments)
   HEAD_REF         PR head branch (for push)
@@ -34,10 +34,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
+    "gemini-flash-lite-latest",
 ]
 MAX_FILE_BYTES = 80_000
 MAX_CONTEXT_FILES = 12
