@@ -173,6 +173,37 @@ def _call_once(model: str, prompt: str, key: str, timeout: float) -> str:
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read())["candidates"][0]["content"]["parts"][0]["text"]
 
+
+
+def call_manifest(prompt, max_tokens=8192):
+    """Route through Jeremy's self-hosted Manifest LLM router when configured
+    (MANIFEST_AGENT_URL ends in /v1, MANIFEST_AGENT_KEY is the agent key).
+    Returns response text, or None to fall back to direct Gemini — so a
+    Gemini outage routes around via Manifest fallbacks, and a Manifest
+    outage falls back to direct Gemini."""
+    url = (os.environ.get("MANIFEST_AGENT_URL") or "").rstrip("/")
+    key = os.environ.get("MANIFEST_AGENT_KEY") or ""
+    if not url or not key:
+        return None
+    body = {"model": "auto", "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens, "temperature": 0.15}
+    req = urllib.request.Request(
+        url + "/chat/completions", data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["choices"][0]["message"]["content"].strip()
+        if text.startswith("[🦚 Manifest"):
+            print(f"Manifest error response: {text[:200]}", file=sys.stderr)
+            return None
+        return text
+    except Exception as e:
+        print(f"Manifest route failed ({e}); falling back to direct Gemini",
+              file=sys.stderr)
+        return None
+
 def call_gemini(prompt: str, first_model: str | None = None) -> str:
     """Gemini call with per-model retries, then fallback to the next model
     in the chain. Non-streaming generateContent returns everything at once,
@@ -183,6 +214,9 @@ def call_gemini(prompt: str, first_model: str | None = None) -> str:
     caught the service recovering. Raises GeminiError only when every model
     in the chain is exhausted, so callers can skip a batch instead of
     crashing the whole run."""
+    routed = call_manifest(prompt, int(os.environ.get("GEMINI_MAX_OUTPUT", "16384")))
+    if routed:
+        return routed
     global LAST_MODEL_USED
     key = os.environ.get("GEMINI_API_KEY", "")
     if not key or os.environ.get("DRY_RUN") == "1": return ""

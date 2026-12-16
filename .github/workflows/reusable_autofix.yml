@@ -51,6 +51,10 @@ on:
     secrets:
       GEMINI_API_KEY:
         required: true
+      MANIFEST_AGENT_URL:
+        required: false
+      MANIFEST_AGENT_KEY:
+        required: false
 
   workflow_dispatch:
     inputs:
@@ -184,6 +188,8 @@ jobs:
         if: steps.meta.outputs.mode != 'skip'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
+          MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
           GEMINI_MODEL: ${{ inputs.model || 'gemini-3.8-flash' }}
           MODE: ${{ steps.meta.outputs.mode }}
           TRIGGER_EVENT: ${{ github.event_name }}
