@@ -18,7 +18,7 @@ on:
         description: "Run ID of the PR-Agent Collect run that uploaded pr-context"
       model:
         type: string
-        default: "gemini-3.8-flash"
+        default: "gemini-4-hydrogen"
         description: "Model to use for Gemini Muse Qodo-style Review"
     secrets:
       GEMINI_API_KEY:

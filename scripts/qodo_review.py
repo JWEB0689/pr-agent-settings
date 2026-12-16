@@ -25,10 +25,10 @@ import time
 import urllib.error
 import urllib.request
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 FALLBACK_MODELS = [
     "gemini-3.8-flash",
-    "gemini-2.5-flash",
+    "gemini-flash-lite-latest",
 ]
 
 ASSET_BASE = "https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/assets"

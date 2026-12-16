@@ -24,7 +24,7 @@ MAX_LOG_CHARS = 12_000
 MAX_FILE_CHARS = 4_000
 MAX_CONTEXT_FILES = 8
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 VOLATILE_RE = re.compile(
@@ -461,7 +461,9 @@ def main() -> int:
     )
     base_url = os.environ.get("GEMINI_BASE_URL", DEFAULT_GEMINI_BASE_URL).strip()
     model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
-    draft = os.environ.get("AUTO_PR_DRAFT", "true").lower() != "false"
+    # Non-draft by default since Dec 16 2026: fix PRs enter the unified
+    # review -> autofix -> auto-merge loop immediately (drafts are skipped).
+    draft = os.environ.get("AUTO_PR_DRAFT", "false").lower() == "true"
     allow_workflow_edits = os.environ.get("ALLOW_WORKFLOW_EDITS", "false").lower() == "true"
     force_retry = (
         os.environ.get("FORCE_RETRY", "false").lower() == "true"
@@ -523,7 +525,9 @@ def main() -> int:
     body = (
         f"## Summary\n{summary}\n\n"
         f"## Files Changed\n" + "\n".join(f"- `{p}`" for p in written) + f"\n\n{footer}\n\n"
-        f"---\n*Generated automatically by Auto PR. Please review before merging.*"
+        f"---\n*Generated automatically by Auto PR. Gemini Muse reviews it, "
+        "auto-fix repairs findings/failing checks, and it auto-merges when green "
+        "(`/auto-merge off` opts out).*"
     )
     pr_url = open_or_update_pr(branch, title, body, draft)
     if pr_url and issue_number:
