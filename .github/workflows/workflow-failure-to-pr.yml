@@ -7,11 +7,13 @@ name: Workflow Failure to Auto-PR
 
 on:
   workflow_run:
+    # Bot workflows (PR-Agent/Qodo review, Auto-Fixer, Auto-PR, Improve) are
+    # deliberately NOT watched: their failures are bot/infra failures in the
+    # central engine, not code failures in this repo, and spawning an Auto-PR
+    # here cannot fix them — it only fights the review/autofix loop. Add this
+    # repo's real CI workflow names below.
     workflows:
       - "CodeQL Advanced"
-      - "PR-Agent + Sign-off"
-      - "PR-Agent Reusable Workflow"
-      - "PR-Agent Privileged Review (workflow_run stage)"
       - "Copilot"
       - "GitHub Advanced Security"
       - "Copilot cloud agent"
@@ -30,7 +32,9 @@ jobs:
       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
       !contains(github.event.workflow_run.name, 'Auto-PR') &&
       !contains(github.event.workflow_run.name, 'Auto-Fixer') &&
-      !contains(github.event.workflow_run.name, 'PR Agent')
+      !contains(github.event.workflow_run.name, 'PR-Agent') &&
+      !contains(github.event.workflow_run.name, 'PR Agent') &&
+      !contains(github.event.workflow_run.name, 'Improve')
     uses: JWEB0689/pr-agent-settings/.github/workflows/reusable_auto_pr.yml@main
     with:
       mode: failure

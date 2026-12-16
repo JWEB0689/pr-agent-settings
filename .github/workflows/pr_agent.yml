@@ -17,6 +17,7 @@ jobs:
       github.event_name == 'issue_comment' &&
       github.event.action == 'created' &&
       github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
       github.event.sender.login == 'JWEB0689' &&
       (startsWith(github.event.comment.body, '/review') ||
        startsWith(github.event.comment.body, '/improve') ||
@@ -36,16 +37,22 @@ jobs:
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             PR_NUM="${{ github.event.pull_request.number }}"
             HEAD_REF="${{ github.event.pull_request.head.ref }}"
+            STATE="${{ github.event.pull_request.state }}"
           else
             PR_NUM="${{ github.event.issue.number }}"
             HEAD_REF=$(gh pr view "$PR_NUM" --repo "${{ github.repository }}" --json headRefName --jq .headRefName)
+            STATE=$(gh pr view "$PR_NUM" --repo "${{ github.repository }}" --json state --jq .state | tr '[:upper:]' '[:lower:]')
+          fi
+          if [ "$STATE" != "open" ]; then
+            echo "::notice::PR #$PR_NUM is $STATE — skipping PR-Agent command."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
           echo "pr_number=$PR_NUM" >> "$GITHUB_OUTPUT"
           echo "head_ref=$HEAD_REF" >> "$GITHUB_OUTPUT"
 
       - name: Handle /ask and /describe commands
         id: cmd
-        if: ${{ github.event_name == 'issue_comment' && (startsWith(github.event.comment.body, '/ask') || startsWith(github.event.comment.body, '/describe')) }}
+        if: ${{ steps.meta.outputs.skip != 'true' && github.event_name == 'issue_comment' && (startsWith(github.event.comment.body, '/ask') || startsWith(github.event.comment.body, '/describe')) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -60,14 +67,14 @@ jobs:
           echo "handled=true" >> "$GITHUB_OUTPUT"
 
       - name: Checkout PR Branch
-        if: ${{ steps.cmd.outputs.handled != 'true' }}
+        if: ${{ steps.meta.outputs.skip != 'true' && steps.cmd.outputs.handled != 'true' }}
         uses: actions/checkout@v5
         with:
           ref: ${{ steps.meta.outputs.head_ref }}
           fetch-depth: 0
 
       - name: Run Gemini Muse Qodo-Style Review
-        if: ${{ steps.cmd.outputs.handled != 'true' }}
+        if: ${{ steps.meta.outputs.skip != 'true' && steps.cmd.outputs.handled != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

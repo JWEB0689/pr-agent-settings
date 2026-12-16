@@ -227,6 +227,21 @@ def mark_issue_label(issue_number: str, label: str) -> None:
     run(["gh", "issue", "edit", issue_number, "--add-label", label], check=False)
 
 
+# Bot workflows Auto-PR must never "fix": Qodo-style review, sign-off
+# autofix, Auto-PR itself, and repo-wide improve own their own loop. Their
+# failures are central-engine/infra failures; a fix PR in the consumer repo
+# cannot repair them and only fights the review/autofix loop.
+BOT_WORKFLOW_MARKERS = (
+    "pr-agent", "pr agent", "auto-fixer", "auto-pr", "auto pr",
+    "improve", "scheduled failure",
+)
+
+
+def is_bot_workflow(name: str) -> bool:
+    lowered = (name or "").lower()
+    return any(marker in lowered for marker in BOT_WORKFLOW_MARKERS)
+
+
 def fetch_context(
     event_name: str, issue_number: str, run_id: str, *, force_retry: bool = False
 ) -> tuple[str, str, str, str, str | None]:
@@ -271,6 +286,11 @@ def fetch_context(
             ]
         )
         meta = json.loads(raw)
+        if not force_retry and is_bot_workflow(meta.get("name", "")):
+            return "", "", "", "", (
+                f"::notice::'{meta.get('name')}' is a bot workflow — Auto-PR "
+                "skips it; the review/autofix loop owns it."
+            )
         failed_log = run(["gh", "run", "view", run_id, "--log-failed"], check=False)
         sig = normalize_error_signature(meta.get("name", ""), failed_log)
         if len(failed_log) > MAX_LOG_CHARS:
@@ -415,6 +435,17 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Generate and print changes without pushing or opening a PR")
     args = parser.parse_args()
 
+    # Skip bot-workflow failures before requiring a model key, so the run
+    # ends green. Manual dispatch (force-retry) may still target one.
+    if os.environ.get("EVENT_NAME", "") != "workflow_dispatch" and is_bot_workflow(
+        os.environ.get("WORKFLOW_NAME", "")
+    ):
+        print(
+            f"::notice::'{os.environ['WORKFLOW_NAME']}' is a bot workflow — "
+            "Auto-PR skips it; the review/autofix loop owns it."
+        )
+        return 0
+
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         print("Error: GEMINI_API_KEY secret is not set.", file=sys.stderr)
@@ -423,7 +454,11 @@ def main() -> int:
     repo_root = Path.cwd()
     event_name = os.environ.get("EVENT_NAME", "workflow_dispatch")
     issue_number = os.environ.get("ISSUE_NUMBER", "").strip()
-    run_id = os.environ.get("WORKFLOW_RUN_ID", "").strip()
+    # reusable_auto_pr.yml passes RUN_ID; auto-pr.yml passes WORKFLOW_RUN_ID.
+    run_id = (
+        os.environ.get("WORKFLOW_RUN_ID", "").strip()
+        or os.environ.get("RUN_ID", "").strip()
+    )
     base_url = os.environ.get("GEMINI_BASE_URL", DEFAULT_GEMINI_BASE_URL).strip()
     model = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip()
     draft = os.environ.get("AUTO_PR_DRAFT", "true").lower() != "false"

@@ -46,8 +46,25 @@ jobs:
   auto-pr:
     runs-on: ubuntu-latest
     steps:
+      # Qodo/Auto-PR division of labor: review + sign-off autofix own PR
+      # branches; Auto-PR owns issues and real CI failures. A failed bot
+      # workflow (PR-Agent, Auto-Fixer, Auto-PR, Improve) must never spawn
+      # an Auto-PR — skip green before checkout so it costs no minutes and
+      # cannot feed the failure watcher. Manual dispatch is exempt via the
+      # engine's force-retry path, not this reusable.
+      - name: Skip bot-workflow failures
+        id: guard
+        if: inputs.mode == 'failure'
+        run: |
+          NAME=$(echo "${{ inputs.workflow_name }}" | tr '[:upper:]' '[:lower:]')
+          case "$NAME" in
+            *pr-agent*|*"pr agent"*|*auto-fixer*|*auto-pr*|*"auto pr"*|*improve*|*"scheduled failure"*)
+              echo "::notice::'$NAME' is a bot workflow — Auto-PR skips it; the review/autofix loop owns it."
+              echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+
       - name: Resolve issue details
-        if: inputs.mode == 'issue'
+        if: inputs.mode == 'issue' && steps.guard.outputs.skip != 'true'
         id: issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -57,7 +74,7 @@ jobs:
           jq -r .body /tmp/issue.json > /tmp/issue_body.txt
 
       - name: Fetch failure logs
-        if: inputs.mode == 'failure'
+        if: inputs.mode == 'failure' && steps.guard.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -65,6 +82,7 @@ jobs:
           tail -c 12000 /tmp/failure.log > /tmp/failure_tail.log || true
 
       - name: Checkout default branch / failed sha
+        if: steps.guard.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.head_sha || '' }}
@@ -72,12 +90,15 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run Auto-PR engine
+        if: steps.guard.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ inputs.model }}
           GEMINI_SERVICE_TIER: ${{ inputs.service_tier }}
           MODE: ${{ inputs.mode }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_ID: ${{ inputs.run_id }}
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           ISSUE_TITLE: ${{ steps.issue.outputs.title }}
