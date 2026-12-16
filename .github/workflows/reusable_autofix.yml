@@ -123,13 +123,13 @@ jobs:
           STATE=$(echo "$PR_JSON" | jq -r .state)
           MERGED_AT=$(echo "$PR_JSON" | jq -r '.mergedAt // empty')
           if [ "$STATE" != "OPEN" ]; then
-            if [ "${{ github.event_name }}" = "workflow_run" ] || [ "${{ github.event_name }}" = "check_suite" ]; then
-              echo "PR #$PR_NUM is $STATE — skipping."
-              echo "mode=skip" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "::error::PR #$PR_NUM is $STATE${MERGED_AT:+ (merged at $MERGED_AT)} — nothing to repair. Re-run with an open PR number."
-            exit 1
+            # Non-open PR (closed/merged): nothing to repair, whatever the
+            # trigger was — comment, checkbox edit, dispatch, or workflow_run.
+            # Skip cleanly (green) so stale activity never hard-fails or
+            # feeds the Auto-PR failure watcher.
+            echo "::notice::PR #$PR_NUM is $STATE${MERGED_AT:+ (merged at $MERGED_AT)} — skipping, nothing to repair."
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           HEAD_REF=$(echo "$PR_JSON" | jq -r .headRefName)
           BASE_REF="origin/$(echo "$PR_JSON" | jq -r .baseRefName)"
@@ -162,18 +162,19 @@ jobs:
         run: git checkout -b "${{ steps.meta.outputs.branch }}"
 
       - name: Setup Node & Rust Toolchains
+        if: steps.meta.outputs.mode != 'skip'
         uses: actions/setup-node@v6
         with:
           node-version: 20
         continue-on-error: true
 
       - name: Setup Rust Toolchain (if Cargo.toml exists)
-        if: hashFiles('**/Cargo.toml') != ''
+        if: steps.meta.outputs.mode != 'skip' && hashFiles('**/Cargo.toml') != ''
         uses: dtolnay/rust-toolchain@stable
         continue-on-error: true
 
       - name: Setup Python Toolchain (if pyproject/requirements exist)
-        if: hashFiles('**/pyproject.toml', '**/requirements.txt') != ''
+        if: steps.meta.outputs.mode != 'skip' && hashFiles('**/pyproject.toml', '**/requirements.txt') != ''
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"

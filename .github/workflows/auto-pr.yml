@@ -5,7 +5,9 @@ on:
     types: [opened, labeled]
   workflow_run:
     # GitHub Actions does not support wildcards here; list the exact workflow names to watch.
-    workflows: ["CodeQL Advanced", "PR-Agent Reusable Workflow", "Reusable Auto-PR Creator", "Autonomous CI Auto-Fixer", "PR-Agent Privileged Review (workflow_run stage)", "Reusable Repo-Wide Improve", "Scheduled Failure Auto-Fixer", "Copilot", "GitHub Advanced Security", "Copilot cloud agent"]
+    # Bot workflows (PR-Agent/Qodo, Auto-Fixer, Auto-PR, Improve) excluded:
+    # Auto-PR must not spawn fix PRs for the review/autofix loop's own runs.
+    workflows: ["CodeQL Advanced", "Copilot", "GitHub Advanced Security", "Copilot cloud agent"]
     types: [completed]
   workflow_dispatch:
     inputs:
