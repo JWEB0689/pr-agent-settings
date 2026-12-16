@@ -191,6 +191,23 @@ def build_diff_snippet(orig, fixed):
     return "\n".join(out) if out else "# No line diff provided"
 
 
+def side_by_side_diff(orig, fixed, cap=40):
+    """Before | After HTML table for the fixer comment. GitHub markdown
+    tables cannot hold fenced code, so each cell is an escaped <pre>."""
+    def cell(code, label):
+        lines = (code or "").rstrip("\n").splitlines()
+        shown = lines[:cap]
+        body = html.escape("\n".join(shown)) if shown else "(empty)"
+        if len(lines) > cap:
+            body += f"\n… ({len(lines) - cap} more lines)"
+        return (f'<td valign="top" width="50%"><b>{label}</b>'
+                f"<pre>{body}</pre></td>")
+    return ("<table><tr>"
+            + cell(orig, "❌ Before")
+            + cell(fixed, "✅ After")
+            + "</tr></table>")
+
+
 def restore_first_line_indent(original, fixed):
     """Restore a stripped first-line indent in Gemini's fixed_code.
 
@@ -522,9 +539,9 @@ Gemini Muse reviewed your code and found no material issues that require review"
             sections.append("\n\n".join(items_html))
 
         signoff_box = (
-            f"### ✍️ Sign-Off & Commit Fixes\n\n"
-            f"- [ ] <!-- muse-sign-off --> **Sign-Off & Commit All Fixes** — "
-            f"Tick this checkbox (or comment `/sign-off`) to automatically apply, verify, and commit the {len(findings)} fix(es) above to this PR branch.\n\n"
+            f"### 🚀 One-button resolve\n\n"
+            f"- [ ] <!-- muse-sign-off --> **Resolve all — commit every fix** — "
+            f"One tick (or comment `/sign-off`) applies the {len(findings)} fix(es) above, runs verification, commits to this PR branch, and auto-merge re-evaluates when green. Side-by-side diffs are in the Fixer comment below.\n\n"
             f"<a href=\"https://github.com/{repo}/pull/{pr_number}#issuecomment-new\">"
             f"<img src=\"https://img.shields.io/badge/✍️_Sign--Off_%26_Commit_Fixes-2ea44f?style=for-the-badge&logo=github\" alt=\"Sign-Off & Commit Fixes\"></a> "
             f"<a href=\"https://github.com/{repo}/actions\">"
@@ -601,7 +618,10 @@ No findings are available for this PR yet. Findings appear here once Gemini Muse
             sections.append(
                 f"<details open>\n"
                 f"<summary><b>Fix {len(sections) + 1}: {html.escape(title)}</b> — <code>{html.escape(fpath)} lines {st}-{en}</code></summary>\n\n"
+                f"{side_by_side_diff(orig, fixed)}\n\n"
+                f"<details><summary>Unified diff</summary>\n\n"
                 f"```diff\n{diff}\n```\n\n"
+                f"</details>\n"
                 f"</details>\n\n"
                 f"- [ ] <!-- muse-fix:{fid} --> ✅ **Apply this fix** — commit just this change to the PR branch\n"
                 f"- [ ] <!-- muse-resolve:{fid} --> 🗑️ **Resolve / dismiss** — close this finding without applying it\n"
@@ -616,14 +636,13 @@ No findings are available for this PR yet. Findings appear here once Gemini Muse
 
 ✅ Committed (0) · 🔧 Ready to Fix ({len(fix_payload)})
 
-Each fix below shows its exact diff. Tick **Apply this fix** to commit just that one, or **Resolve / dismiss** to close the finding without applying it — or use Sign-Off to commit them all at once.
+### 🚀 One-button resolve
+
+- [ ] <!-- muse-sign-off --> **Resolve all — commit every fix below** — one tick applies all {len(fix_payload)} fix(es), runs verification, commits to this PR branch, and auto-merge re-evaluates when checks go green. (Or comment `/sign-off`.)
+
+Each fix below shows a side-by-side Before/After diff. Tick **Apply this fix** to commit just that one, or **Resolve / dismiss** to close the finding without applying it.
 
 {per_fix}
-<br/>
-
-- [ ] <!-- muse-sign-off --> 🚀 **Sign-Off & Commit All Fixes** — Check this box (or comment `/sign-off`) to apply all the fixes above, run verification, and commit directly to this PR branch.
-
-<a href="https://github.com/{repo}/pull/{pr_number}#issuecomment-new"><img src="https://img.shields.io/badge/✍️_Sign--Off_%26_Commit_Fixes-2ea44f?style=for-the-badge&logo=github" alt="Sign-Off & Commit Fixes"></a>
 """
 
 def upsert_comment(repo, pr_number, marker, body, existing_comments):
@@ -986,6 +1005,9 @@ def _self_test():
     assert "```diff" in r_md
     assert "muse-sign-off" in r_md
     assert "muse-fixes-b64:" in f_md
+    assert "One-button resolve" in f_md and "Resolve all" in f_md
+    assert "❌ Before" in f_md and "✅ After" in f_md
+    assert f_md.index("muse-sign-off") < f_md.index("Fix 1:")
     print("Self-test passed!")
 
 
