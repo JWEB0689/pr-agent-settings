@@ -587,13 +587,20 @@ def do_copilot(repo, pr_number):
         payload={"reviewers": ["copilot-pull-request-reviewer[bot]"]})
     readback = gh_api(f"/repos/{repo}/pulls/{pr_number}/requested_reviewers")
     requested = [r.get("login") for r in (readback or {}).get("users", [])]
-    if result is not None and any("copilot" in (login or "").lower()
-                                  for login in requested):
+    # GitHub accepts the request (201) but the read-back is often empty:
+    # the request is consumed asynchronously, or it is a same-head no-op
+    # when Copilot already reviewed this head. POST success is the signal.
+    if result is not None:
+        pending = any("copilot" in (login or "").lower()
+                      for login in requested)
         return post_comment(repo, pr_number,
                             "🤖 **Gemini Muse — /copilot**\n\nCopilot code "
-                            "review requested and confirmed pending. "
-                            "Auto-merge waits for it to finish and for any "
-                            "unresolved Copilot threads to be resolved.")
+                            "review requested"
+                            + (" and confirmed pending" if pending else
+                               " (GitHub accepted it; if Copilot already "
+                               "reviewed this head it may no-op)")
+                            + ". Auto-merge waits for it to finish and for "
+                            "any unresolved Copilot threads to be resolved.")
     return post_comment(repo, pr_number,
                         "🤖 **Gemini Muse — /copilot**\n\nCopilot review "
                         "request did not land (plan, quota, or Copilot "
