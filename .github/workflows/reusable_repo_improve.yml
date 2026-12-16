@@ -28,6 +28,10 @@ on:
     secrets:
       GEMINI_API_KEY:
         required: true
+      MANIFEST_AGENT_URL:
+        required: false
+      MANIFEST_AGENT_KEY:
+        required: false
 
 permissions:
   contents: write
@@ -57,6 +61,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
+          MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
           GEMINI_MODEL: ${{ inputs.model }}
           GEMINI_SERVICE_TIER: ${{ inputs.service_tier }}
           REPO: ${{ github.repository }}

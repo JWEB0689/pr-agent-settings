@@ -69,7 +69,41 @@ def gh_api(path, method="GET", payload=None, accept="application/vnd.github+json
         return None
 
 
+
+
+def call_manifest(prompt, max_tokens=8192):
+    """Route through Jeremy's self-hosted Manifest LLM router when configured
+    (MANIFEST_AGENT_URL ends in /v1, MANIFEST_AGENT_KEY is the agent key).
+    Returns response text, or None to fall back to direct Gemini — so a
+    Gemini outage routes around via Manifest fallbacks, and a Manifest
+    outage falls back to direct Gemini."""
+    url = (os.environ.get("MANIFEST_AGENT_URL") or "").rstrip("/")
+    key = os.environ.get("MANIFEST_AGENT_KEY") or ""
+    if not url or not key:
+        return None
+    body = {"model": "auto", "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens, "temperature": 0.15}
+    req = urllib.request.Request(
+        url + "/chat/completions", data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["choices"][0]["message"]["content"].strip()
+        if text.startswith("[🦚 Manifest"):
+            print(f"Manifest error response: {text[:200]}", file=sys.stderr)
+            return None
+        return text
+    except Exception as e:
+        print(f"Manifest route failed ({e}); falling back to direct Gemini",
+              file=sys.stderr)
+        return None
+
 def call_gemini_text(api_key, model, prompt):
+    routed = call_manifest(prompt, int(os.environ.get("GEMINI_MAX_OUTPUT", "2048")))
+    if routed:
+        return routed
     primary = (model or DEFAULT_MODEL).removeprefix("gemini/")
     candidates = [primary] + [m for m in FALLBACK_MODELS if m != primary]
     payload = {
