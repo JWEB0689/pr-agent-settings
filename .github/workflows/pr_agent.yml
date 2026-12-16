@@ -26,7 +26,7 @@ jobs:
        !startsWith(github.event.comment.body, '/sign-off') &&
        !startsWith(github.event.comment.body, '/autofix')) ||
       (github.event_name == 'pull_request' &&
-       contains(fromJSON('["opened","ready_for_review","reopened","review_requested"]'), github.event.action) &&
+       contains(fromJSON('["opened","ready_for_review","reopened","review_requested","synchronize"]'), github.event.action) &&
        github.event.pull_request.draft == false &&
        github.event.pull_request.user.login != 'dependabot[bot]' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -97,6 +97,8 @@ jobs:
           GEMINI_MODEL: ${{ inputs.model }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          REVIEW_MODE: ${{ github.event.action == 'synchronize' && 'incremental' || 'full' }}
         run: |
           curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/qodo_review.py -o /tmp/qodo_review.py
           python3 /tmp/qodo_review.py

@@ -723,6 +723,47 @@ Rules:
 """
 
 
+STATE_RE = re.compile(r"<!-- muse-state-b64:([A-Za-z0-9+/=]+) -->")
+DOCS_ONLY = (".md", ".txt", ".rst", ".adoc")
+
+
+def load_state(existing_comments):
+    for c in existing_comments or []:
+        m = STATE_RE.search(c.get("body") or "")
+        if m:
+            try:
+                return json.loads(base64.b64decode(m.group(1)).decode("utf-8"))
+            except Exception:
+                return None
+    return None
+
+
+def merge_findings(previous, new, delta_files):
+    """Carry untouched findings, resolve ones whose code changed away, add new."""
+    active, resolved = [], []
+    new_ids = {finding_id(f) for f in new}
+    for f in previous or []:
+        if finding_id(f) in new_ids:
+            continue
+        path = f.get("file") or ""
+        orig = (f.get("original_code") or "").strip()
+        if path in delta_files and orig:
+            try:
+                current = open(path, encoding="utf-8", errors="ignore").read()
+            except Exception:
+                current = ""
+            if orig not in current:
+                resolved.append(f)
+                continue
+        active.append(f)
+    seen = {finding_id(f) for f in active}
+    for f in new:
+        if finding_id(f) not in seen:
+            active.append(f)
+            seen.add(finding_id(f))
+    return active, resolved
+
+
 def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
     pr = gh_api(f"/repos/{repo}/pulls/{pr_number}")
     if not pr:
@@ -734,8 +775,35 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
     pr_body = (pr.get("body") or "")[:3000]
     pr_files = gh_api(f"/repos/{repo}/pulls/{pr_number}/files") or []
 
+    existing_comments = gh_api(f"/repos/{repo}/issues/{pr_number}/comments") or []
+    state = load_state(existing_comments)
+    incremental = (os.environ.get("REVIEW_MODE") == "incremental"
+                   or "-i" in (os.environ.get("COMMENT_BODY") or "").split())
+    delta_files, mode = set(), "full"
+    review_files = pr_files
+    if incremental and state and state.get("sha") and state["sha"] != head_sha:
+        cmp_ = gh_api(f"/repos/{repo}/compare/{state['sha']}...{head_sha}") or {}
+        commits = cmp_.get("commits") or []
+        if commits and all((c.get("author") or {}).get("login", "").endswith("[bot]")
+                           or "sign-off" in ((c.get("commit") or {}).get("message") or "").lower()
+                           for c in commits):
+            print("Incremental: only bot/sign-off commits since last review — skipping.")
+            return True
+        delta = cmp_.get("files") or []
+        if delta and all((f.get("filename") or "").lower().endswith(DOCS_ONLY) for f in delta):
+            print("Incremental: docs-only delta — skipping.")
+            return True
+        if delta and len(delta) <= 30:
+            mode = "incremental"
+            review_files = delta
+            delta_files = {f.get("filename") for f in delta}
+            print(f"Incremental review: {len(delta)} file(s) since {state['sha'][:7]}")
+    elif incremental and state and state.get("sha") == head_sha:
+        print("Incremental: head unchanged since last review — skipping.")
+        return True
+
     diff_parts = []
-    for f in pr_files[:20]:
+    for f in review_files[:20]:
         fn = f.get("filename")
         patch = (f.get("patch") or "")[:4000]
         diff_parts.append(
@@ -744,7 +812,7 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
     diff_context = "\n\n".join(diff_parts)[:30000]
 
     file_contexts = {}
-    for f in pr_files[:8]:
+    for f in review_files[:8]:
         fn = f.get("filename")
         if fn and os.path.isfile(fn) and os.path.getsize(fn) < 60000:
             try:
@@ -780,12 +848,32 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
         print("Gemini failed to return valid analysis JSON.", file=sys.stderr)
         return False
 
-    existing_comments = gh_api(f"/repos/{repo}/issues/{pr_number}/comments") or []
     cleanup_legacy_pr_agent_comments(repo, existing_comments)
+
+    new_findings = (analysis.get("review") or {}).get("findings") or []
+    if mode == "incremental" and state:
+        findings, resolved = merge_findings(state.get("findings") or [], new_findings, delta_files)
+    else:
+        findings, resolved = new_findings, []
+    analysis.setdefault("review", {})["findings"] = findings
+
+    import datetime
+    history = (state or {}).get("history") or []
+    history = (history + [f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC · "
+                           f"`{head_sha[:7]}` · {mode} · {len(findings)} active"
+                           + (f", {len(resolved)} resolved" if resolved else "")])[-10:]
+    new_state = {"sha": head_sha, "findings": findings, "history": history}
+    state_b64 = base64.b64encode(json.dumps(new_state).encode("utf-8")).decode("ascii")
 
     summary_md = render_summary_comment(repo, pr_number, pr_files, analysis)
     review_md = render_review_comment(repo, pr_number, head_sha, analysis)
-    findings = (analysis.get("review") or {}).get("findings") or []
+    if resolved:
+        review_md += "\n\n#### ✅ Resolved since last review\n" + "\n".join(
+            f"- ~~{f.get('title') or 'finding'}~~ (`{f.get('file')}`)" for f in resolved)
+    if len(history) > 1:
+        review_md += ("\n\n<details><summary>Previous reviews</summary>\n\n"
+                      + "\n".join(f"- {h}" for h in history[:-1]) + "\n</details>")
+    review_md += f"\n\n<!-- muse-state-b64:{state_b64} -->"
     fixer_md = render_fixer_comment(repo, pr_number, findings)
 
     upsert_comment(repo, pr_number, SUMMARY_MARKER, summary_md, existing_comments)
