@@ -236,6 +236,13 @@ HELP_TEXT = """🤖 **Gemini Muse commands** (Jeremy's Qodo-parity reviewer, pow
 | `/analyze` | List changed components and per-component next steps |
 | `/find_similar_component <name>` | Search this repo for similar code |
 | `/custom_prompt <prompt>` | Run a free-form prompt over this PR's diff |
+| `/improve-code-review` | Deep review pass focused on improving the code (alias of /review + /improve) |
+| `/security` | Dedicated security review + secret-pattern scan of the diff |
+| `/merge_ready` | Merge-readiness verdict: CI, conflicts, tests, description, open findings |
+| `/release_notes` | Draft release-notes entry for this PR |
+| `/generate_labels` | Apply type labels to this PR |
+| `/implement` | Apply review fixes and commit them (same engine as /sign-off) |
+| `/config` | Show Gemini Muse configuration for this repo |
 | `/help` | This list |
 
 Ticking Apply/Resolve/Sign-Off checkboxes in the review also works."""
@@ -404,6 +411,83 @@ def apply_type_labels(repo, pr_number, ctx):
                payload={"labels": labels})
 
 
+SECRET_PATTERNS = [
+    ("AWS access key", r"AKIA[0-9A-Z]{16}"),
+    ("GitHub token", r"gh[pousr]_[A-Za-z0-9]{20,}"),
+    ("Google API key", r"AIza[0-9A-Za-z_-]{20,}"),
+    ("private key block", r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    ("generic credential assignment",
+     r"(?i)(?:api[_-]?key|secret|password|token)\s*[:=]\s*['\"][^'\"]{8,}['\"]"),
+    ("bearer token", r"(?i)authorization\s*[:=]\s*['\"]?bearer\s+[A-Za-z0-9._-]{16,}"),
+]
+
+
+def do_security(repo, pr_number, api_key, model):
+    ctx = fetch_context(repo, pr_number)
+    if not ctx:
+        return False
+    hits = []
+    for name, pat in SECRET_PATTERNS:
+        for m in re.finditer(pat, ctx["diff"]):
+            line = ctx["diff"][:m.start()].count("\n") + 1
+            hits.append(f"- ⚠️ Possible **{name}** in diff near line {line} (value redacted)")
+    scan = ("\n".join(hits) if hits else
+            "✅ No secret patterns matched in the diff (pattern scan only — not a guarantee).")
+    prompt = ("You are Gemini Muse doing a dedicated SECURITY review of this "
+              "pull request: injection, authn/authz, secrets handling, unsafe "
+              "deserialization, SSRF/path traversal, XSS, dependency risk, and "
+              "privilege escalation. List findings by severity with file/line "
+              "references and concrete fixes. If a category is clean, say so "
+              "in one line. Do not repeat secret values.\n\n"
+              f"{context_block(repo, ctx)}")
+    text = call_gemini_text(api_key, model, prompt)
+    if not text:
+        return False
+    return post_comment(repo, pr_number,
+                        f"🛡️ **Gemini Muse — /security**\n\n**Secret-pattern scan:**\n{scan}\n\n{text}")
+
+
+def do_merge_ready(repo, pr_number, api_key, model):
+    ctx = fetch_context(repo, pr_number)
+    if not ctx:
+        return False
+    pr = ctx["pr"]
+    head_sha = ((pr.get("head") or {}).get("sha")) or ""
+    checks = gh_api(f"/repos/{repo}/commits/{head_sha}/check-runs?per_page=100") or {}
+    runs = checks.get("check_runs", [])
+    failed = [r["name"] for r in runs if r.get("conclusion") in ("failure", "timed_out", "cancelled")]
+    pending = [r["name"] for r in runs if r.get("status") != "completed"]
+    files = ctx["files"].lower()
+    rows = [
+        ("CI checks", "❌ failing: " + ", ".join(failed[:5]) if failed else
+         "⏳ pending: " + ", ".join(pending[:5]) if pending else
+         f"✅ {len(runs)} check(s) green" if runs else "⚠️ no checks reported"),
+        ("Mergeable", "✅ yes" if pr.get("mergeable") else
+         "❌ conflicts / not mergeable" if pr.get("mergeable") is False else "⏳ GitHub still computing"),
+        ("Draft", "❌ still a draft" if pr.get("draft") else "✅ ready for review"),
+        ("Tests changed", "✅ yes" if ("test" in files or "spec" in files) else "⚠️ no test files in diff"),
+        ("Description", "✅ present" if (pr.get("body") or "").strip() else "⚠️ empty — run /describe"),
+        ("Changelog", "✅ updated" if "changelog" in files else "⚠️ not updated — /update_changelog"),
+    ]
+    table = "\n".join(f"| {k} | {v} |" for k, v in rows)
+    blockers = [k for k, v in rows if v.startswith("❌")]
+    verdict = ("🚫 **Not merge-ready** — blockers: " + ", ".join(blockers)) if blockers else \
+        "✅ **Merge-ready** by these checks (human review still applies)."
+    return post_comment(repo, pr_number,
+                        f"🚦 **Gemini Muse — /merge_ready**\n\n{verdict}\n\n| Check | Status |\n|---|---|\n{table}")
+
+
+def do_config(repo, pr_number, model):
+    body = (f"⚙️ **Gemini Muse — /config**\n\n"
+            f"- Engine: Gemini Muse (Jeremy's Qodo-parity reviewer, Gemini-powered — not the Qodo service)\n"
+            f"- Model: `{model}` (fallback: {', '.join(FALLBACK_MODELS)})\n"
+            f"- Auto-review: on PR opened / ready_for_review / reopened / review_requested\n"
+            f"- Commands: comment `/help` for the full list\n"
+            f"- Repo instructions: `.pr_agent.toml` / `AGENTS.md` in this repo are read into review prompts when present\n"
+            f"- Cost: your Gemini API key only — no per-seat fee, no trial")
+    return post_comment(repo, pr_number, body)
+
+
 def main():
     api_key = os.environ.get("GEMINI_API_KEY")
     repo = os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY")
@@ -433,7 +517,7 @@ def main():
     if low.startswith("/describe"):
         print(f"/describe on {repo}#{pr_number}")
         return 0 if do_describe(repo, pr_number, api_key, model) else 1
-    if low.startswith(("/help", "/cheat_sheet")):
+    if low.startswith("/cheat_sheet") or low.strip() == "/help":
         return 0 if do_help(repo, pr_number) else 1
     if low.startswith("/similar_issue"):
         return 0 if do_similar_issue(repo, pr_number) else 1
@@ -471,6 +555,30 @@ def main():
         return 0 if gemini_comment(
             repo, pr_number, api_key, model, "🤖 **Gemini Muse — /custom_prompt**",
             f"Follow this instruction about the pull request: {prompt_arg}") else 1
+    if low.startswith("/security"):
+        return 0 if do_security(repo, pr_number, api_key, model) else 1
+    if low.startswith("/merge_ready"):
+        return 0 if do_merge_ready(repo, pr_number, api_key, model) else 1
+    if low.startswith("/release_notes"):
+        return 0 if gemini_comment(
+            repo, pr_number, api_key, model, "🗒️ **Gemini Muse — /release_notes**",
+            "Draft a release-notes entry for this PR: a short heading, 2-4 "
+            "user-facing bullets (what changed, why it matters), and a "
+            "'Breaking changes' line only if there are any.") else 1
+    if low.startswith(("/config", "/settings")):
+        return 0 if do_config(repo, pr_number, model) else 1
+    if low.startswith("/generate_labels"):
+        ctx = fetch_context(repo, pr_number)
+        if not ctx:
+            return 1
+        apply_type_labels(repo, pr_number, ctx)
+        return 0 if post_comment(repo, pr_number,
+            "🏷️ **Gemini Muse — /generate_labels**\n\nApplied matching type labels (existing labels only).") else 1
+    if low.startswith("/implement"):
+        return 0 if post_comment(repo, pr_number,
+            "🛠️ **Gemini Muse — /implement**\n\nComment `/sign-off` (or tick the Sign-Off box in the review) and Gemini Muse will apply, verify, and commit the review fixes to this branch.") else 1
+    if low.startswith("/help") and arg_of("/help"):
+        return 0 if do_ask(repo, pr_number, arg_of("/help"), api_key, model) else 1
     print("No command found in comment; nothing to do.")
     return 0
 

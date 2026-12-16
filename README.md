@@ -36,3 +36,32 @@ On every Pull Request (`opened`, `reopened`, `synchronize`, or `/review`), **Gem
 ## Per-Repository Setup
 
 Copy [`.github/workflows/pr-agent-repo-trigger.yml`](.github/workflows/pr-agent-repo-trigger.yml) into the target repo's `.github/workflows/` directory and ensure the `GEMINI_API_KEY` secret is configured.
+
+## Why Gemini Muse instead of Qodo / PR-Agent?
+
+| | Gemini Muse | Qodo Merge | PR-Agent (OSS) |
+|---|---|---|---|
+| Price | Free — your Gemini key only | Per-seat, trial ends | Free — your model key |
+| Review + summary + diagram | ✅ | ✅ | Partial |
+| Inline committable suggestions | ✅ | ✅ | ✅ |
+| **1-click Sign-Off: apply + verify + commit all fixes** | ✅ | ❌ | ❌ |
+| **Per-finding Apply/Resolve checkboxes** | ✅ | ❌ | ❌ |
+| Agent prompts for AI coding tools | ✅ | ✅ | ❌ |
+| `/security`, `/merge_ready`, `/release_notes` | ✅ | ❌ | ❌ |
+| Auto-PR from issues + CI failures | ✅ | ❌ | ❌ |
+| Repo-wide `/improve` | ✅ | ❌ | ❌ |
+| Closed-PR / bot-loop guards | ✅ | — | — |
+
+Commands: `/review` `/improve` `/improve-code-review` `/describe` `/ask` `/ask_line`
+`/sign-off` `/implement` `/security` `/merge_ready` `/release_notes` `/test`
+`/add_docs` `/analyze` `/similar_issue` `/find_similar_component`
+`/update_changelog` `/generate_labels` `/custom_prompt` `/config` `/help`
+
+## Install in your repo (1 minute)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/install.sh | bash
+gh secret set GEMINI_API_KEY   # free key from https://aistudio.google.com/apikey
+```
+
+Commit the workflow, open a PR — Gemini Muse reviews it automatically.
