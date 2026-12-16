@@ -13,15 +13,37 @@ on:
 
 jobs:
   pr_agent_job:
+    # Gemini Muse (Jeremy's Qodo-parity reviewer, Gemini-powered — not the
+    # Qodo service). Three entry points: commands Jeremy comments, auto-review
+    # when a PR opens, and /ask on a diff line (review comment).
     if: >-
-      github.event_name == 'issue_comment' &&
-      github.event.action == 'created' &&
-      github.event.issue.pull_request &&
-      github.event.issue.state == 'open' &&
-      github.event.sender.login == 'JWEB0689' &&
-      (startsWith(github.event.comment.body, '/review') ||
+      (github.event_name == 'issue_comment' &&
+       github.event.action == 'created' &&
+       github.event.issue.pull_request &&
+       github.event.issue.state == 'open' &&
+       github.event.sender.login == 'JWEB0689' &&
+       (startsWith(github.event.comment.body, '/review') ||
        startsWith(github.event.comment.body, '/improve') ||
        startsWith(github.event.comment.body, '/describe') ||
+       startsWith(github.event.comment.body, '/ask') ||
+       startsWith(github.event.comment.body, '/help') ||
+       startsWith(github.event.comment.body, '/cheat_sheet') ||
+       startsWith(github.event.comment.body, '/similar_issue') ||
+       startsWith(github.event.comment.body, '/find_similar_component') ||
+       startsWith(github.event.comment.body, '/update_changelog') ||
+       startsWith(github.event.comment.body, '/test') ||
+       startsWith(github.event.comment.body, '/add_docs') ||
+       startsWith(github.event.comment.body, '/analyze') ||
+       startsWith(github.event.comment.body, '/custom_prompt'))) ||
+      (github.event_name == 'pull_request' &&
+       (github.event.action == 'opened' || github.event.action == 'ready_for_review') &&
+       github.event.pull_request.draft == false &&
+       github.event.pull_request.user.login != 'dependabot[bot]' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'pull_request_review_comment' &&
+       github.event.action == 'created' &&
+       github.event.pull_request.state == 'open' &&
+       github.event.sender.login == 'JWEB0689' &&
        startsWith(github.event.comment.body, '/ask'))
     runs-on: ubuntu-latest
     permissions:
@@ -34,7 +56,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "pull_request_review_comment" ]; then
             PR_NUM="${{ github.event.pull_request.number }}"
             HEAD_REF="${{ github.event.pull_request.head.ref }}"
             STATE="${{ github.event.pull_request.state }}"
@@ -50,9 +72,9 @@ jobs:
           echo "pr_number=$PR_NUM" >> "$GITHUB_OUTPUT"
           echo "head_ref=$HEAD_REF" >> "$GITHUB_OUTPUT"
 
-      - name: Handle /ask and /describe commands
+      - name: Handle Gemini Muse commands (pr_commands.py)
         id: cmd
-        if: ${{ steps.meta.outputs.skip != 'true' && github.event_name == 'issue_comment' && (startsWith(github.event.comment.body, '/ask') || startsWith(github.event.comment.body, '/describe')) }}
+        if: ${{ steps.meta.outputs.skip != 'true' && (github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') && (startsWith(github.event.comment.body, '/describe') || startsWith(github.event.comment.body, '/ask') || startsWith(github.event.comment.body, '/help') || startsWith(github.event.comment.body, '/cheat_sheet') || startsWith(github.event.comment.body, '/similar_issue') || startsWith(github.event.comment.body, '/find_similar_component') || startsWith(github.event.comment.body, '/update_changelog') || startsWith(github.event.comment.body, '/test') || startsWith(github.event.comment.body, '/add_docs') || startsWith(github.event.comment.body, '/analyze') || startsWith(github.event.comment.body, '/custom_prompt')) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,6 +83,9 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+          ASK_LINE_PATH: ${{ github.event.comment.path }}
+          ASK_LINE_LINE: ${{ github.event.comment.line }}
+          ASK_LINE_DIFF_HUNK: ${{ github.event.comment.diff_hunk }}
         run: |
           curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/pr_commands.py -o /tmp/pr_commands.py
           python3 /tmp/pr_commands.py
