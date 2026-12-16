@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -104,8 +105,9 @@ def call_gemini(api_key, model, prompt):
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{candidate}:generateContent"
         )
-        req = urllib.request.Request(url, data=body_bytes, headers=headers)
-        try:
+        for attempt in range(2):
+         req = urllib.request.Request(url, data=body_bytes, headers=headers)
+         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
@@ -115,11 +117,14 @@ def call_gemini(api_key, model, prompt):
                 if text.startswith("```"):
                     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
                 return json.loads(text)
-        except urllib.error.HTTPError as e:
+         except urllib.error.HTTPError as e:
             err = e.read().decode("utf-8", errors="ignore")[:300]
             print(f"Gemini HTTP {e.code} on {candidate}: {err}", file=sys.stderr)
-        except Exception as e:
+            if e.code in (429, 500, 502, 503) and attempt == 0:
+                time.sleep(5); continue
+         except Exception as e:
             print(f"Gemini error on {candidate}: {e}", file=sys.stderr)
+         break
     return None
 
 
@@ -751,8 +756,17 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
             except Exception:
                 pass
 
+    instructions = ""
+    for fname in (".pr_agent.toml", "AGENTS.md"):
+        try:
+            doc = gh_api(f"/repos/{repo}/contents/{fname}")
+            if doc and doc.get("content"):
+                import base64 as _b64
+                instructions += f"\n--- {fname} (repository instructions; follow where relevant) ---\n" + _b64.b64decode(doc["content"]).decode("utf-8", "ignore")[:3000]
+        except Exception:
+            pass
     prompt = (
-        f"{REVIEW_PROMPT_SCHEMA}\n\n"
+        f"{REVIEW_PROMPT_SCHEMA}\n{instructions}\n\n"
         f"PR TITLE: {pr_title}\n"
         f"PR DESCRIPTION:\n{pr_body}\n\n"
         f"--- CHANGED FILES DIFF ---\n{diff_context}\n--- END DIFF ---\n"
