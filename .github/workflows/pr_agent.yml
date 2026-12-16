@@ -22,19 +22,9 @@ jobs:
        github.event.issue.pull_request &&
        github.event.issue.state == 'open' &&
        github.event.sender.login == github.repository_owner &&
-       (startsWith(github.event.comment.body, '/review') ||
-       startsWith(github.event.comment.body, '/improve') ||
-       startsWith(github.event.comment.body, '/describe') ||
-       startsWith(github.event.comment.body, '/ask') ||
-       startsWith(github.event.comment.body, '/help') ||
-       startsWith(github.event.comment.body, '/cheat_sheet') ||
-       startsWith(github.event.comment.body, '/similar_issue') ||
-       startsWith(github.event.comment.body, '/find_similar_component') ||
-       startsWith(github.event.comment.body, '/update_changelog') ||
-       startsWith(github.event.comment.body, '/test') ||
-       startsWith(github.event.comment.body, '/add_docs') ||
-       startsWith(github.event.comment.body, '/analyze') ||
-       startsWith(github.event.comment.body, '/custom_prompt'))) ||
+       startsWith(github.event.comment.body, '/') &&
+       !startsWith(github.event.comment.body, '/sign-off') &&
+       !startsWith(github.event.comment.body, '/autofix')) ||
       (github.event_name == 'pull_request' &&
        contains(fromJSON('["opened","ready_for_review","reopened","review_requested"]'), github.event.action) &&
        github.event.pull_request.draft == false &&
