@@ -52,7 +52,7 @@ AUTOFIX_MARKER = "<!-- muse-auto-merge:autofix:"
 STATE_RE = re.compile(r"<!-- muse-state-b64:([A-Za-z0-9+/=]+) -->")
 BOT_CHECK_HINTS = ("pr-agent", "pr agent", "auto-fixer", "auto-pr",
                    "auto pr", "improve", "gemini muse", "auto-merge",
-                   "sign-off")
+                   "sign-off", "copilot")  # copilot: removed Dec 16, never gate
 FAILED_CONCLUSIONS = ("failure", "timed_out", "cancelled", "action_required")
 DOCS_ONLY = (".md", ".txt", ".rst", ".adoc")
 BOT_BRANCH_PREFIXES = ("auto-pr/", "autofix/", "improve/", "repo-improve/")
