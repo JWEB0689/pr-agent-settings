@@ -139,6 +139,81 @@ def review_gate(comments, head_sha):
     return ("findings", blocking) if blocking else ("clean", [])
 
 
+COPILOT_LOGINS = ("copilot-pull-request-reviewer[bot]", "copilot[bot]",
+                  "github-copilot[bot]")
+COPILOT_BLOCK_RE = re.compile(
+    r"\b(critical|high|medium|moderate)\b", re.IGNORECASE)
+COPILOT_LOW_RE = re.compile(
+    r"\b(low|nit|nitpick|minor|style|suggestion)\b", re.IGNORECASE)
+
+
+def copilot_thread_blocks(body):
+    """Unresolved Copilot thread: blocks unless it is explicitly
+    low/nit/style. Copilot comments usually carry no severity label, and
+    an unlabeled substantive objection should not be merged past —
+    resolving the thread is the human override."""
+    text = body or ""
+    if COPILOT_BLOCK_RE.search(text):
+        return True
+    if COPILOT_LOW_RE.search(text):
+        return False
+    return True
+
+
+def copilot_gate(repo, pr_number, pr):
+    """(state, details); state: clear|pending|blocking.
+    Copilot is the second reviewer on Jeremy-created PRs (account-level
+    automatic review) and on demand via /copilot. Gemini-clean +
+    checks-green is not enough while Copilot is still working or has
+    unresolved objections. No Copilot review at all (bot PRs) is clear."""
+    requested = (pr.get("requested_reviewers") or [])
+    for r in requested:
+        login = (r.get("login") or "").lower()
+        if "copilot" in login:
+            return "pending", [login]
+    owner, _, name = repo.partition("/")
+    query = """
+    query($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name) {
+        pullRequest(number:$number) {
+          reviewThreads(first:100) {
+            nodes {
+              isResolved
+              isOutdated
+              comments(first:3) {
+                nodes { author { login } body }
+              }
+            }
+          }
+        }
+      }
+    }"""
+    data = gh_api("/graphql", method="POST",
+                  payload={"query": query,
+                           "variables": {"owner": owner, "name": name,
+                                         "number": pr_number}})
+    try:
+        threads = (data["data"]["repository"]["pullRequest"]
+                   ["reviewThreads"]["nodes"])
+    except (TypeError, KeyError):
+        return "clear", []  # GraphQL unavailable: do not deadlock the loop
+    blocking = []
+    for t in threads or []:
+        if t.get("isResolved") or t.get("isOutdated"):
+            continue
+        nodes = ((t.get("comments") or {}).get("nodes")) or []
+        if not nodes:
+            continue
+        author = ((nodes[0].get("author") or {}).get("login") or "").lower()
+        if "copilot" not in author:
+            continue
+        body = nodes[0].get("body") or ""
+        if copilot_thread_blocks(body):
+            first = body.strip().splitlines()[0][:100] if body.strip() else ""
+            blocking.append(first or "Copilot review thread")
+    return ("blocking", blocking) if blocking else ("clear", [])
+
+
 def autofix_attempts(comments):
     return [c for c in comments or []
             if AUTOFIX_MARKER in (c.get("body") or "")]
@@ -306,6 +381,24 @@ def evaluate(repo, pr_number, mode="evaluate"):
         print("Checks pending — armed, waiting.")
         return 0
 
+    copilot_state, copilot_details = copilot_gate(repo, pr_number, pr)
+    print(f"Copilot gate: {copilot_state} {copilot_details}")
+    if copilot_state != "clear" and mode != "force":
+        if copilot_state == "pending":
+            upsert_status(repo, pr_number, comments,
+                          "🚦 **Gemini Muse auto-merge:** armed — waiting "
+                          "for the Copilot code review to finish.")
+            print("Copilot review pending — waiting.")
+        else:
+            upsert_status(repo, pr_number, comments,
+                          "🚦 **Gemini Muse auto-merge:** blocked by "
+                          "unresolved Copilot review thread(s): "
+                          + "; ".join(copilot_details[:3])
+                          + ". Fix or resolve them and the loop resumes; "
+                          "`/auto-merge force` overrides.")
+            print("Unresolved Copilot threads — blocked.")
+        return 0
+
     if review_state == "waiting" and mode != "force":
         upsert_status(repo, pr_number, comments,
                       "🚦 **Gemini Muse auto-merge:** armed — waiting for "
@@ -372,6 +465,34 @@ def _self_test():
     assert review_gate([], "abc")[0] == "waiting"
     assert is_bot_check("Workflow Failure to Auto-PR / fix")
     assert not is_bot_check("CodeQL Advanced / Analyze")
+    # Copilot gate: severity parsing + pending/blocking/clear
+    assert copilot_thread_blocks("**Severity: High** — null deref")
+    assert copilot_thread_blocks("This can throw when the list is empty")
+    assert not copilot_thread_blocks("Nit: rename for clarity")
+    assert not copilot_thread_blocks("Low severity style suggestion")
+    assert copilot_gate("o/r", 1, {"requested_reviewers": [
+        {"login": "copilot-pull-request-reviewer[bot]"}]})[0] == "pending"
+    saved = globals()["gh_api"]
+    try:
+        globals()["gh_api"] = lambda *a, **k: {"data": {"repository": {
+            "pullRequest": {"reviewThreads": {"nodes": [
+                {"isResolved": False, "isOutdated": False, "comments":
+                 {"nodes": [{"author": {"login": "copilot[bot]"},
+                             "body": "High: race condition"}]}},
+                {"isResolved": True, "isOutdated": False, "comments":
+                 {"nodes": [{"author": {"login": "copilot[bot]"},
+                             "body": "High: already fixed"}]}},
+                {"isResolved": False, "isOutdated": True, "comments":
+                 {"nodes": [{"author": {"login": "copilot[bot]"},
+                             "body": "High: stale"}]}},
+            ]}}}}}
+        state, details = copilot_gate("o/r", 1, {"requested_reviewers": []})
+        assert state == "blocking" and len(details) == 1, (state, details)
+        globals()["gh_api"] = lambda *a, **k: {"data": {"repository": {
+            "pullRequest": {"reviewThreads": {"nodes": []}}}}}
+        assert copilot_gate("o/r", 1, {})[0] == "clear"  # bot PR, no Copilot
+    finally:
+        globals()["gh_api"] = saved
     print("Self-test passed!")
     return 0
 

@@ -273,6 +273,7 @@ HELP_TEXT = """🤖 **Gemini Muse commands** (Jeremy's Qodo-parity reviewer, pow
 | `/improve-code-review` | Deep review pass focused on improving the code (alias of /review + /improve) |
 | `/security` | Dedicated security review + secret-pattern scan of the diff |
 | `/merge_ready` | Merge-readiness verdict: CI, conflicts, tests, description, open findings |
+| `/copilot` | Request a Copilot code review (second opinion; auto-merge waits for it) |
 | `/auto-merge [off\\|force]` | Arm/disarm auto-merge (every PR already auto-merges when green; `off` opts out, `force` merges now if checks pass) |
 | `/release_notes` | Draft release-notes entry for this PR |
 | `/generate_labels` | Apply type labels to this PR |
@@ -574,6 +575,32 @@ def do_auto_merge(repo, pr_number, arg):
                         "the next CI/review update.")
 
 
+def do_copilot(repo, pr_number):
+    """`/copilot` — request a Copilot code review (second opinion).
+    Copilot already auto-reviews Jeremy-created PRs at account level;
+    this is the on-demand path, e.g. for bot PRs when Gemini Muse is
+    stuck. Auto-merge waits for Copilot while a review is pending or
+    its threads are unresolved."""
+    result = gh_api(
+        f"/repos/{repo}/pulls/{pr_number}/requested_reviewers",
+        method="POST",
+        payload={"reviewers": ["copilot-pull-request-reviewer[bot]"]})
+    readback = gh_api(f"/repos/{repo}/pulls/{pr_number}/requested_reviewers")
+    requested = [r.get("login") for r in (readback or {}).get("users", [])]
+    if result is not None and any("copilot" in (login or "").lower()
+                                  for login in requested):
+        return post_comment(repo, pr_number,
+                            "🤖 **Gemini Muse — /copilot**\n\nCopilot code "
+                            "review requested and confirmed pending. "
+                            "Auto-merge waits for it to finish and for any "
+                            "unresolved Copilot threads to be resolved.")
+    return post_comment(repo, pr_number,
+                        "🤖 **Gemini Muse — /copilot**\n\nCopilot review "
+                        "request did not land (plan, quota, or Copilot "
+                        "code review not enabled for this repo/account). "
+                        "Gemini Muse review and auto-merge are unaffected.")
+
+
 def do_merge_ready(repo, pr_number, api_key, model):
     ctx = fetch_context(repo, pr_number)
     if not ctx:
@@ -684,6 +711,8 @@ def main():
             f"Follow this instruction about the pull request: {prompt_arg}") else 1
     if low.startswith("/security"):
         return 0 if do_security(repo, pr_number, api_key, model) else 1
+    if low.startswith("/copilot"):
+        return 0 if do_copilot(repo, pr_number) else 1
     if low.startswith("/auto-merge"):
         return 0 if do_auto_merge(repo, pr_number,
                                    arg_of("/auto-merge")) else 1
