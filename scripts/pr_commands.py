@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
-"""Gemini Muse PR commands: /ask and /describe.
+"""Gemini Muse PR commands — Qodo Merge feature parity, Gemini-powered.
 
-Invoked by the reusable pr_agent.yml workflow on issue_comment events whose
-body starts with /ask or /describe.
+This is Jeremy's own reviewer ("Gemini Muse"), not the Qodo service: every
+command below runs on Gemini via the reusable pr_agent.yml workflow.
 
-  /ask <question>  — answer a question about the PR, grounded in its diff.
-  /describe        — (re)generate the PR description: the problem it solves,
-                     what the change does, and the expected result. Written
-                     into a marked section of the PR body (idempotent).
+  /ask <question>          answer a question about the PR, grounded in its diff
+  /ask_line [path:line] <q> answer about specific code lines (also: /ask in a
+                           review comment on a diff line)
+  /describe                (re)generate PR description + apply type labels
+  /update_changelog        commit a CHANGELOG.md entry to the PR branch
+  /similar_issue           find similar issues/PRs in this repo
+  /test [component]        generate unit tests for changed code
+  /add_docs                generate docs for changed components
+  /analyze                 list changed components + per-component next steps
+  /find_similar_component <name>  search this repo for similar code
+  /custom_prompt <prompt>  run a free-form prompt over the PR diff
+  /help | /cheat_sheet     list commands
+(/review, /improve, /sign-off live in qodo_review.py / autofix.py.)
 
 Env: GH_TOKEN/GITHUB_TOKEN, GEMINI_API_KEY, GEMINI_MODEL, REPO, PR_NUMBER,
-COMMENT_BODY.
+COMMENT_BODY, optional ASK_LINE_PATH / ASK_LINE_LINE / ASK_LINE_DIFF_HUNK.
 """
+import base64
 import json
 import os
+import re
+import urllib.parse
 import sys
 import urllib.error
 import urllib.request
@@ -71,10 +83,11 @@ def call_gemini_text(api_key, model, prompt):
     for candidate in candidates:
         url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{candidate}:generateContent?key={api_key}"
+            f"{candidate}:generateContent"
         )
         req = urllib.request.Request(
-            url, data=body_bytes, headers={"Content-Type": "application/json"}
+            url, data=body_bytes,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         )
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
@@ -197,12 +210,198 @@ def do_describe(repo, pr_number, api_key, model):
     )
     if ok is None:
         return False
+    apply_type_labels(repo, pr_number, ctx)
     gh_api(
         f"/repos/{repo}/issues/{pr_number}/comments",
         method="POST",
         payload={"body": "📝 PR description updated by Gemini Muse (`/describe`)."},
     )
     return True
+
+
+HELP_TEXT = """🤖 **Gemini Muse commands** (Jeremy's Qodo-parity reviewer, powered by Gemini — not the Qodo service)
+
+| Command | What it does |
+|---|---|
+| `/review` | Full review: summary, effort, diagram, findings with fix diffs |
+| `/improve` | Code suggestions with committable inline fixes |
+| `/describe` | Regenerate PR description + apply type labels |
+| `/ask <question>` | Answer a question about this PR |
+| `/ask_line path:line <question>` | Answer about specific code lines (or `/ask` in a review comment) |
+| `/sign-off` | Apply, verify, and commit all review fixes to this branch |
+| `/update_changelog` | Commit a CHANGELOG.md entry for this PR |
+| `/similar_issue` | Find similar issues/PRs in this repo |
+| `/test [component]` | Generate unit tests for the changed code |
+| `/add_docs` | Generate documentation for changed components |
+| `/analyze` | List changed components and per-component next steps |
+| `/find_similar_component <name>` | Search this repo for similar code |
+| `/custom_prompt <prompt>` | Run a free-form prompt over this PR's diff |
+| `/help` | This list |
+
+Ticking Apply/Resolve/Sign-Off checkboxes in the review also works."""
+
+
+def post_comment(repo, pr_number, body):
+    return gh_api(f"/repos/{repo}/issues/{pr_number}/comments",
+                  method="POST", payload={"body": body}) is not None
+
+
+def gemini_comment(repo, pr_number, api_key, model, title, instruction, arg=""):
+    """Shared shape for /test, /add_docs, /analyze, /custom_prompt."""
+    ctx = fetch_context(repo, pr_number)
+    if not ctx:
+        return False
+    prompt = (f"You are Gemini Muse. {instruction}\n"
+              "Be specific and grounded in the diff; do not invent APIs or "
+              "behavior not present in it. Output Markdown only, no preamble.\n\n"
+              f"{context_block(repo, ctx)}")
+    if arg:
+        prompt += f"\n\nFocus: {arg}"
+    text = call_gemini_text(api_key, model, prompt)
+    if not text:
+        return False
+    return post_comment(repo, pr_number, f"{title}\n\n{text}")
+
+
+def do_help(repo, pr_number):
+    return post_comment(repo, pr_number, HELP_TEXT)
+
+
+def do_similar_issue(repo, pr_number):
+    pr = gh_api(f"/repos/{repo}/pulls/{pr_number}")
+    if not pr:
+        return False
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", pr.get("title") or "")
+             if w.lower() not in ("fix", "feat", "the", "and", "for", "with")][:6]
+    if not words:
+        return post_comment(repo, pr_number,
+                            "🔎 **Gemini Muse — /similar_issue**\n\nNo searchable keywords in the PR title.")
+    q = urllib.parse.quote(f"repo:{repo} " + " ".join(words))
+    res = gh_api(f"/search/issues?q={q}&per_page=10") or {}
+    items = [i for i in res.get("items", []) if i.get("number") != pr_number][:5]
+    if not items:
+        body = "🔎 **Gemini Muse — /similar_issue**\n\nNo similar issues or PRs found."
+    else:
+        lines = [f"- #{i['number']} [{i.get('state')}] {i.get('title')} — {i.get('html_url')}"
+                 for i in items]
+        body = "🔎 **Gemini Muse — /similar_issue**\n\n" + "\n".join(lines)
+    return post_comment(repo, pr_number, body)
+
+
+def do_find_similar_component(repo, pr_number, name):
+    if not name:
+        return post_comment(repo, pr_number,
+                            "🔎 **Gemini Muse — /find_similar_component**\n\nUsage: `/find_similar_component <name>`")
+    q = urllib.parse.quote(f"repo:{repo} {name}")
+    res = gh_api(f"/search/code?q={q}&per_page=10") or {}
+    items = res.get("items", [])[:8]
+    if not items:
+        body = f"🔎 **Gemini Muse — /find_similar_component**\n\nNo matches for `{name}` in this repo."
+    else:
+        lines = [f"- [`{i.get('path')}`]({i.get('html_url')})" for i in items]
+        body = (f"🔎 **Gemini Muse — /find_similar_component `{name}`**\n\n"
+                + "\n".join(lines))
+    return post_comment(repo, pr_number, body)
+
+
+def do_update_changelog(repo, pr_number, api_key, model):
+    ctx = fetch_context(repo, pr_number)
+    if not ctx:
+        return False
+    pr = ctx["pr"]
+    head = pr.get("head") or {}
+    if (head.get("repo") or {}).get("full_name") != repo:
+        return post_comment(repo, pr_number,
+                            "📜 **Gemini Muse — /update_changelog**\n\nSkipped: PR head is a fork, cannot commit to its branch.")
+    branch = head.get("ref")
+    prompt = ("You are Gemini Muse. Write ONE changelog entry for this PR in "
+              "Keep-a-Changelog style: a single bullet starting with '- ', "
+              "user-facing, past tense, no PR number, no preamble.\n\n"
+              f"{context_block(repo, ctx)}")
+    entry = call_gemini_text(api_key, model, prompt)
+    if not entry:
+        return False
+    entry = entry.strip().splitlines()[0]
+    if not entry.startswith("- "):
+        entry = "- " + entry.lstrip("- ").strip()
+    existing = gh_api(f"/repos/{repo}/contents/CHANGELOG.md?ref={urllib.parse.quote(branch)}")
+    if existing and existing.get("content"):
+        old = base64.b64decode(existing["content"]).decode("utf-8", "ignore")
+        if entry in old:
+            return post_comment(repo, pr_number,
+                                "📜 **Gemini Muse — /update_changelog**\n\nEntry already present; nothing to add.")
+        marker = "## [Unreleased]"
+        if marker in old:
+            new = old.replace(marker, marker + "\n\n" + entry, 1)
+        else:
+            new = "# Changelog\n\n## [Unreleased]\n\n" + entry + "\n\n" + old
+        payload = {"message": "docs: update CHANGELOG.md (Gemini Muse /update_changelog)",
+                   "content": base64.b64encode(new.encode()).decode(),
+                   "branch": branch, "sha": existing["sha"]}
+    else:
+        new = "# Changelog\n\n## [Unreleased]\n\n" + entry + "\n"
+        payload = {"message": "docs: add CHANGELOG.md (Gemini Muse /update_changelog)",
+                   "content": base64.b64encode(new.encode()).decode(), "branch": branch}
+    ok = gh_api(f"/repos/{repo}/contents/CHANGELOG.md", method="PUT", payload=payload)
+    if ok is None:
+        return False
+    return post_comment(repo, pr_number,
+                        f"📜 **Gemini Muse — /update_changelog**\n\nCommitted to `{branch}`:\n\n{entry}")
+
+
+def do_ask_line(repo, pr_number, arg, api_key, model):
+    path = os.environ.get("ASK_LINE_PATH", "").strip()
+    line = os.environ.get("ASK_LINE_LINE", "").strip()
+    hunk = os.environ.get("ASK_LINE_DIFF_HUNK", "").strip()
+    question = arg
+    m = re.match(r"^(\S+?):(\d+)\s+(.*)$", arg, re.S)
+    if m and not path:
+        path, line, question = m.group(1), m.group(2), m.group(3)
+    ctx = fetch_context(repo, pr_number)
+    if not ctx:
+        return False
+    focus = ""
+    if path:
+        head_ref = ((ctx["pr"].get("head") or {}).get("ref")) or ""
+        f = gh_api(f"/repos/{repo}/contents/{urllib.parse.quote(path)}?ref={urllib.parse.quote(head_ref)}")
+        if f and f.get("content"):
+            lines = base64.b64decode(f["content"]).decode("utf-8", "ignore").splitlines()
+            n = int(line) if line.isdigit() else 1
+            lo, hi = max(1, n - 15), min(len(lines), n + 15)
+            focus = (f"\n\nCode around {path}:{n}:\n```\n"
+                     + "\n".join(f"{i}: {lines[i-1]}" for i in range(lo, hi + 1)) + "\n```")
+        if hunk:
+            focus += f"\n\nDiff hunk:\n```diff\n{hunk[:4000]}\n```"
+    prompt = ("You are Gemini Muse answering a question about specific code "
+              "lines in a pull request. Answer directly in Markdown, grounded "
+              "in the code shown; say so plainly if it is not enough.\n\n"
+              f"{context_block(repo, ctx)}{focus}\n\nQuestion: {question or 'Explain these lines and flag anything risky.'}")
+    answer = call_gemini_text(api_key, model, prompt)
+    if not answer:
+        return False
+    where = f" `{path}:{line}`" if path else ""
+    return post_comment(repo, pr_number,
+                        f"💬 **Gemini Muse — /ask_line**{where}\n\n> {question}\n\n{answer}")
+
+
+def apply_type_labels(repo, pr_number, ctx):
+    """Qodo /describe also labels the PR; only apply labels that already exist."""
+    title = (ctx["pr"].get("title") or "").lower()
+    files = ctx["files"].lower()
+    wanted = []
+    if title.startswith(("fix", "bug")) or "bugfix" in title:
+        wanted.append("bug")
+    if title.startswith(("feat", "feature")) or "enhancement" in title:
+        wanted.append("enhancement")
+    if ".md" in files or title.startswith("docs"):
+        wanted.append("documentation")
+    if not wanted:
+        return
+    existing = {l.get("name") for l in (gh_api(f"/repos/{repo}/labels?per_page=100") or [])}
+    labels = [w for w in wanted if w in existing]
+    if labels:
+        gh_api(f"/repos/{repo}/issues/{pr_number}/labels", method="POST",
+               payload={"labels": labels})
 
 
 def main():
@@ -220,15 +419,58 @@ def main():
         print(f"Error: PR_NUMBER must be an integer, got: {pr_number}", file=sys.stderr)
         return 1
     low = comment.lower()
+    def arg_of(cmd):
+        return comment[len(cmd):].strip()
+    # /ask_line and review-comment /ask (ASK_LINE_PATH set) before plain /ask
+    if low.startswith("/ask_line"):
+        return 0 if do_ask_line(repo, pr_number, arg_of("/ask_line"), api_key, model) else 1
+    if low.startswith("/ask") and os.environ.get("ASK_LINE_PATH"):
+        return 0 if do_ask_line(repo, pr_number, arg_of("/ask"), api_key, model) else 1
     if low.startswith("/ask"):
-        question = comment[4:].strip() or (
-            "Explain what this PR does and flag anything risky."
-        )
+        question = arg_of("/ask") or "Explain what this PR does and flag anything risky."
         print(f"/ask on {repo}#{pr_number}: {question[:80]}")
         return 0 if do_ask(repo, pr_number, question, api_key, model) else 1
     if low.startswith("/describe"):
         print(f"/describe on {repo}#{pr_number}")
         return 0 if do_describe(repo, pr_number, api_key, model) else 1
+    if low.startswith(("/help", "/cheat_sheet")):
+        return 0 if do_help(repo, pr_number) else 1
+    if low.startswith("/similar_issue"):
+        return 0 if do_similar_issue(repo, pr_number) else 1
+    if low.startswith("/find_similar_component"):
+        return 0 if do_find_similar_component(repo, pr_number, arg_of("/find_similar_component")) else 1
+    if low.startswith("/update_changelog"):
+        return 0 if do_update_changelog(repo, pr_number, api_key, model) else 1
+    if low.startswith("/test"):
+        return 0 if gemini_comment(
+            repo, pr_number, api_key, model, "🧪 **Gemini Muse — /test**",
+            "Generate focused unit tests for the changed code, in the repo's "
+            "existing test style/framework if visible. Include the test code "
+            "in fenced blocks with suggested file paths, covering the main "
+            "behavior and edge cases introduced by this PR.",
+            arg_of("/test")) else 1
+    if low.startswith("/add_docs"):
+        return 0 if gemini_comment(
+            repo, pr_number, api_key, model, "📚 **Gemini Muse — /add_docs**",
+            "Generate documentation (docstrings/comments in the language's "
+            "idiom, plus a short usage note where useful) for the "
+            "functions/classes/components changed in this PR. Show each with "
+            "its file path in fenced code blocks.") else 1
+    if low.startswith("/analyze"):
+        return 0 if gemini_comment(
+            repo, pr_number, api_key, model, "🔬 **Gemini Muse — /analyze**",
+            "Identify the code components changed in this PR. For each: what "
+            "it does, what changed, risk level, and the most useful next "
+            "action (test, docs, or code suggestion). Use a table plus "
+            "short per-component notes.") else 1
+    if low.startswith("/custom_prompt"):
+        prompt_arg = arg_of("/custom_prompt")
+        if not prompt_arg:
+            return 0 if post_comment(repo, pr_number,
+                "🤖 **Gemini Muse — /custom_prompt**\n\nUsage: `/custom_prompt <your prompt>`") else 1
+        return 0 if gemini_comment(
+            repo, pr_number, api_key, model, "🤖 **Gemini Muse — /custom_prompt**",
+            f"Follow this instruction about the pull request: {prompt_arg}") else 1
     print("No command found in comment; nothing to do.")
     return 0
 
