@@ -32,3 +32,4 @@ jobs:
       issue_number: ${{ github.event.issue.number || inputs.issue_number }}
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      AUTO_PR_TOKEN: ${{ secrets.AUTO_PR_TOKEN }}

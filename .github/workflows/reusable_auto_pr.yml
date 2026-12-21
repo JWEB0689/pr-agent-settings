@@ -35,6 +35,8 @@ on:
     secrets:
       GEMINI_API_KEY:
         required: true
+      AUTO_PR_TOKEN:
+        required: false
 
 permissions:
   contents: write
@@ -67,7 +69,7 @@ jobs:
         if: inputs.mode == 'issue' && steps.guard.outputs.skip != 'true'
         id: issue
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           gh api "repos/${{ github.repository }}/issues/${{ inputs.issue_number }}" > /tmp/issue.json
           echo "title=$(jq -r .title /tmp/issue.json)" >> "$GITHUB_OUTPUT"
@@ -76,7 +78,7 @@ jobs:
       - name: Fetch failure logs
         if: inputs.mode == 'failure' && steps.guard.outputs.skip != 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           gh run view "${{ inputs.run_id }}" --repo "${{ github.repository }}" --log-failed > /tmp/failure.log 2>/dev/null || true
           tail -c 12000 /tmp/failure.log > /tmp/failure_tail.log || true
@@ -87,12 +89,13 @@ jobs:
         with:
           ref: ${{ inputs.head_sha || '' }}
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Run Auto-PR engine
         if: steps.guard.outputs.skip != 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          ALLOW_WORKFLOW_EDITS: ${{ secrets.AUTO_PR_TOKEN != '' && 'true' || 'false' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ inputs.model }}
           GEMINI_SERVICE_TIER: ${{ inputs.service_tier }}
