@@ -1,8 +1,9 @@
 name: Reusable Auto-PR Creator
 
-# Central reusable workflow — lives in JWEB0689/pr-agent-settings
-# at .github/workflows/reusable_auto_pr.yml once deployed.
-# Modes: issue | failure  (see engine/auto_pr.py)
+# Central reusable workflow matching Gemini Muse (pr_agent.yml / reusable_autofix.yml).
+# Supports Manifest LLM router primary + direct Gemini fallback with retries and
+# model fallback chain (gemini-4-hydrogen -> gemini-3.8-flash -> gemini-flash-lite-latest).
+# Modes: issue | failure (see scripts/auto_pr.py)
 
 on:
   workflow_call:
@@ -10,31 +11,68 @@ on:
       mode:
         type: string
         required: true
+        description: "Execution mode: issue or failure"
       model:
         type: string
         default: "gemini-4-hydrogen"
+        description: "Primary Gemini model ID"
+      fallback_models:
+        type: string
+        required: false
+        default: ""
+        description: "Optional comma-separated fallback Gemini model IDs"
       service_tier:
         type: string
         required: false
         default: ""
+        description: "Optional Gemini serviceTier override"
       issue_number:
         type: string
         required: false
+        default: ""
       run_id:
         type: string
         required: false
+        default: ""
       workflow_name:
         type: string
         required: false
+        default: ""
       head_sha:
         type: string
         required: false
+        default: ""
       run_url:
         type: string
         required: false
+        default: ""
+      test_cmd:
+        type: string
+        required: false
+        default: ""
+        description: "Optional pre-push verification command (AUTO_PR_TEST_CMD)"
+      draft:
+        type: string
+        required: false
+        default: "false"
+        description: "Set to 'true' to open draft PRs (default 'false' for Gemini Muse loop)"
+      base_url:
+        type: string
+        required: false
+        default: ""
+        description: "Optional custom OpenAI-compatible base URL (blank uses native Gemini)"
+      force_retry:
+        type: string
+        required: false
+        default: "false"
+        description: "Set to 'true' to bypass prior auto-pr-attempted / closed-PR guards"
     secrets:
       GEMINI_API_KEY:
-        required: true
+        required: false
+      MANIFEST_AGENT_URL:
+        required: false
+      MANIFEST_AGENT_KEY:
+        required: false
       AUTO_PR_TOKEN:
         required: false
 
@@ -48,46 +86,38 @@ jobs:
   auto-pr:
     runs-on: ubuntu-latest
     steps:
-      # Qodo/Auto-PR division of labor: review + sign-off autofix own PR
-      # branches; Auto-PR owns issues and real CI failures. A failed bot
-      # workflow (PR-Agent, Auto-Fixer, Auto-PR, Improve) must never spawn
-      # an Auto-PR — skip green before checkout so it costs no minutes and
-      # cannot feed the failure watcher. Manual dispatch is exempt via the
-      # engine's force-retry path, not this reusable.
+      # Division of labor with Gemini Muse: review + sign-off autofix own PR
+      # branches; Auto-PR owns issues and real CI failures. Skip bot-workflow
+      # failures before checkout so they finish green and never loop.
       - name: Skip bot-workflow failures
         id: guard
-        if: inputs.mode == 'failure'
+        if: inputs.mode == 'failure' && github.event_name != 'workflow_dispatch'
+        env:
+          WORKFLOW_NAME_INPUT: ${{ inputs.workflow_name }}
         run: |
-          NAME=$(echo "${{ inputs.workflow_name }}" | tr '[:upper:]' '[:lower:]')
+          NAME=$(printf '%s' "$WORKFLOW_NAME_INPUT" | tr '[:upper:]' '[:lower:]')
           case "$NAME" in
             *pr-agent*|*"pr agent"*|*auto-fixer*|*auto-pr*|*"auto pr"*|*improve*|*"scheduled failure"*)
               echo "::notice::'$NAME' is a bot workflow — Auto-PR skips it; the review/autofix loop owns it."
               echo "skip=true" >> "$GITHUB_OUTPUT" ;;
           esac
 
-      - name: Resolve issue details
-        if: inputs.mode == 'issue' && steps.guard.outputs.skip != 'true'
-        id: issue
-        env:
-          GH_TOKEN: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
-        run: |
-          gh api "repos/${{ github.repository }}/issues/${{ inputs.issue_number }}" > /tmp/issue.json
-          echo "title=$(jq -r .title /tmp/issue.json)" >> "$GITHUB_OUTPUT"
-          jq -r .body /tmp/issue.json > /tmp/issue_body.txt
-
       - name: Fetch failure logs
         if: inputs.mode == 'failure' && steps.guard.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          RUN_ID_INPUT: ${{ inputs.run_id }}
+          TARGET_REPO: ${{ github.repository }}
         run: |
-          gh run view "${{ inputs.run_id }}" --repo "${{ github.repository }}" --log-failed > /tmp/failure.log 2>/dev/null || true
-          tail -c 12000 /tmp/failure.log > /tmp/failure_tail.log || true
+          if [ -n "$RUN_ID_INPUT" ]; then
+            gh run view "$RUN_ID_INPUT" --repo "$TARGET_REPO" --log-failed > /tmp/failure.log 2>/dev/null || true
+            tail -c 12000 /tmp/failure.log > /tmp/failure_tail.log || true
+          fi
 
-      - name: Checkout default branch / failed sha
+      - name: Checkout repository
         if: steps.guard.outputs.skip != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.head_sha || '' }}
           fetch-depth: 0
           token: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
 
@@ -97,19 +127,30 @@ jobs:
           GH_TOKEN: ${{ secrets.AUTO_PR_TOKEN || secrets.GITHUB_TOKEN }}
           ALLOW_WORKFLOW_EDITS: ${{ secrets.AUTO_PR_TOKEN != '' && 'true' || 'false' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
+          MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
           GEMINI_MODEL: ${{ inputs.model }}
+          GEMINI_FALLBACK_MODELS: ${{ inputs.fallback_models }}
           GEMINI_SERVICE_TIER: ${{ inputs.service_tier }}
+          GEMINI_BASE_URL: ${{ inputs.base_url }}
+          AUTO_PR_TEST_CMD: ${{ inputs.test_cmd }}
+          AUTO_PR_DRAFT: ${{ inputs.draft }}
+          FORCE_RETRY: ${{ inputs.force_retry }}
           MODE: ${{ inputs.mode }}
           EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_RUN_ID: ${{ inputs.run_id }}
+          RUN_ID: ${{ inputs.run_id }}
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
-          ISSUE_TITLE: ${{ steps.issue.outputs.title }}
-          RUN_ID: ${{ inputs.run_id }}
           WORKFLOW_NAME: ${{ inputs.workflow_name }}
           RUN_URL: ${{ inputs.run_url }}
         run: |
-          if [ -f /tmp/issue_body.txt ]; then export ISSUE_BODY="$(cat /tmp/issue_body.txt)"; fi
-          if [ -f /tmp/failure_tail.log ]; then export FAILURE_LOGS="$(cat /tmp/failure_tail.log)"; fi
-          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/auto_pr.py -o /tmp/auto_pr.py
-          python3 /tmp/auto_pr.py
+          if [ -f /tmp/failure_tail.log ]; then
+            export FAILURE_LOGS="$(cat /tmp/failure_tail.log)"
+          fi
+          if [ -f scripts/auto_pr.py ]; then
+            python3 scripts/auto_pr.py
+          else
+            curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/auto_pr.py -o /tmp/auto_pr.py
+            python3 /tmp/auto_pr.py
+          fi

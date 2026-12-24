@@ -139,6 +139,86 @@ def review_gate(comments, head_sha):
     return ("findings", blocking) if blocking else ("clean", [])
 
 
+def autofix_attempts(comments):
+    return [c for c in comments or []
+            if AUTOFIX_MARKER in (c.get("body") or "")]
+
+
+def upsert_status(repo, pr_number, comments, body):
+    full = f"{STATUS_MARKER}\n{body}"
+    for c in comments or []:
+        if STATUS_MARKER in (c.get("body") or ""):
+            if (c.get("body") or "").strip() == full.strip():
+                return True
+            return gh_api(f"/repos/{repo}/issues/comments/{c['id']}",
+                          method="PATCH", payload={"body": full}) is not None
+    return gh_api(f"/repos/{repo}/issues/{pr_number}/comments",
+                  method="POST", payload={"body": full}) is not None
+
+
+def ensure_label(repo, name, color="0e8a16", description=""):
+    gh_api(f"/repos/{repo}/labels", method="POST",
+           payload={"name": name, "color": color, "description": description})
+
+
+def add_label(repo, pr_number, name):
+    ensure_label(repo, name)
+    gh_api(f"/repos/{repo}/issues/{pr_number}/labels", method="POST",
+           payload={"labels": [name]})
+
+
+def remove_label(repo, pr_number, name):
+    gh_api(f"/repos/{repo}/issues/{pr_number}/labels/"
+           f"{urllib.request.quote(name, safe='')}", method="DELETE")
+
+
+def discover_pr_number(repo):
+    if os.environ.get("PR_NUMBER"):
+        return int(os.environ["PR_NUMBER"])
+    event_path = os.environ.get("GITHUB_EVENT_PATH") or ""
+    head_branch = os.environ.get("HEAD_BRANCH") or ""
+    if event_path and os.path.isfile(event_path):
+        try:
+            with open(event_path, encoding="utf-8") as fh:
+                event = json.load(fh)
+        except Exception:
+            event = {}
+        for key in ("pull_request", "issue"):
+            if (event.get(key) or {}).get("number"):
+                return int(event[key]["number"])
+        for key in ("workflow_run", "check_suite"):
+            prs = (event.get(key) or {}).get("pull_requests") or []
+            if prs:
+                return int(prs[0]["number"])
+            head_branch = head_branch or (event.get(key) or {}).get(
+                "head_branch") or ""
+    if head_branch:
+        prs = gh_api(f"/repos/{repo}/pulls?state=open&head="
+                     f"{repo.split('/')[0]}:{head_branch}") or []
+        if prs:
+            return int(prs[0]["number"])
+    return None
+
+
+def run_autofix(repo, pr_number, head_ref, base_ref):
+    """Run the central autofix engine in-process-tree. The reusable
+    workflow checks out the PR branch and fetches autofix.py beside this
+    script (or to /tmp); without a checkout this is a no-op report."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for candidate in (os.path.join(here, "autofix.py"), "/tmp/autofix.py"):
+        if os.path.isfile(candidate):
+            env = dict(os.environ, MODE="pr", REPO=repo,
+                       PR_NUMBER=str(pr_number), HEAD_REF=head_ref,
+                       BASE_REF=f"origin/{base_ref}",
+                       TRIGGER_EVENT="auto_merge")
+            print(f"==> Running autofix engine: {candidate}")
+            proc = subprocess.run([sys.executable, candidate], env=env)
+            return proc.returncode == 0
+    print("autofix.py not available beside auto_merge.py; cannot auto-fix",
+          file=sys.stderr)
+    return False
+
+
 def evaluate(repo, pr_number, mode="evaluate"):
     pr = gh_api(f"/repos/{repo}/pulls/{pr_number}")
     if not pr:
@@ -294,6 +374,16 @@ def _self_test():
     assert review_gate([], "abc")[0] == "waiting"
     assert is_bot_check("Workflow Failure to Auto-PR / fix")
     assert not is_bot_check("CodeQL Advanced / Analyze")
+    assert len(autofix_attempts([{"body": f"{AUTOFIX_MARKER}abc -->"}])) == 1
+    old_pr = os.environ.get("PR_NUMBER")
+    try:
+        os.environ["PR_NUMBER"] = "42"
+        assert discover_pr_number("JWEB0689/github-auto-pr") == 42
+    finally:
+        if old_pr is None:
+            os.environ.pop("PR_NUMBER", None)
+        else:
+            os.environ["PR_NUMBER"] = old_pr
     print("Self-test passed!")
     return 0
 

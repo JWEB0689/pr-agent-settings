@@ -29,7 +29,14 @@ jobs:
     uses: JWEB0689/pr-agent-settings/.github/workflows/reusable_auto_pr.yml@main
     with:
       mode: issue
-      issue_number: ${{ github.event.issue.number || inputs.issue_number }}
+      issue_number: "${{ github.event.issue.number || inputs.issue_number }}"
+      model: ${{ vars.GEMINI_MODEL || 'gemini-4-hydrogen' }}
+      fallback_models: ${{ vars.GEMINI_FALLBACK_MODELS || '' }}
+      service_tier: ${{ vars.GEMINI_SERVICE_TIER || '' }}
+      test_cmd: ${{ vars.AUTO_PR_TEST_CMD || '' }}
+      draft: ${{ vars.AUTO_PR_DRAFT || 'false' }}
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
+      MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
       AUTO_PR_TOKEN: ${{ secrets.AUTO_PR_TOKEN }}
