@@ -517,14 +517,27 @@ def do_auto_merge(repo, pr_number, arg):
     head_sha = ((pr.get("head") or {}).get("sha")) or ""
     checks = gh_api(f"/repos/{repo}/commits/{head_sha}/check-runs"
                     "?per_page=100") or {}
-    bot_hints = ("pr-agent", "pr agent", "auto-fixer", "auto-pr",
-                 "auto pr", "improve", "gemini muse", "auto-merge")
+    status = gh_api(f"/repos/{repo}/commits/{head_sha}/status") or {}
+    bot_hints = (
+        "pr-agent", "pr_agent", "pr agent", "auto-review", "ask-line",
+        "fix-select", "auto-fixer", "auto-pr", "auto pr", "improve",
+        "gemini muse", "auto-merge", "sign-off", "copilot",
+        "coderabbit", "cubic", "kilo code review",
+    )
     real = [r for r in checks.get("check_runs", [])
             if not any(h in (r.get("name") or "").lower() for h in bot_hints)]
     failed = [r["name"] for r in real
               if r.get("conclusion") in ("failure", "timed_out",
                                          "cancelled", "action_required")]
     pending = [r["name"] for r in real if r.get("status") != "completed"]
+    for s in status.get("statuses") or []:
+        ctx = (s.get("context") or "").lower()
+        if any(h in ctx for h in bot_hints):
+            continue
+        if s.get("state") in ("failure", "error"):
+            failed.append(s.get("context") or "status")
+        elif s.get("state") == "pending":
+            pending.append(s.get("context") or "status")
     if pr.get("mergeable") is False:
         return post_comment(repo, pr_number,
                             "🚦 **Gemini Muse — /auto-merge**\n\nArmed, but "

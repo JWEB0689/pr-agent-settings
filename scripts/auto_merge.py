@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 MAX_AUTOFIX_ROUNDS = 3
@@ -50,9 +51,12 @@ NEEDS_HUMAN_LABEL = "muse:needs-human"
 STATUS_MARKER = "<!-- muse-auto-merge:status -->"
 AUTOFIX_MARKER = "<!-- muse-auto-merge:autofix:"
 STATE_RE = re.compile(r"<!-- muse-state-b64:([A-Za-z0-9+/=]+) -->")
-BOT_CHECK_HINTS = ("pr-agent", "pr agent", "auto-fixer", "auto-pr",
-                   "auto pr", "improve", "gemini muse", "auto-merge",
-                   "sign-off", "copilot")  # copilot: removed Dec 16, never gate
+BOT_CHECK_HINTS = (
+    "pr-agent", "pr_agent", "pr agent", "auto-review", "ask-line",
+    "fix-select", "auto-fixer", "auto-pr", "auto pr", "improve",
+    "gemini muse", "auto-merge", "sign-off", "copilot",
+    "coderabbit", "cubic", "kilo code review",
+)
 FAILED_CONCLUSIONS = ("failure", "timed_out", "cancelled", "action_required")
 DOCS_ONLY = (".md", ".txt", ".rst", ".adoc")
 BOT_BRANCH_PREFIXES = ("auto-pr/", "autofix/", "improve/", "repo-improve/")
@@ -139,6 +143,21 @@ def review_gate(comments, head_sha):
     return ("findings", blocking) if blocking else ("clean", [])
 
 
+def fetch_all_comments(repo, pr_number, max_pages=10):
+    """Fetch paginated PR issue comments so >100 comments never break gates."""
+    comments = []
+    for page in range(1, max_pages + 1):
+        batch = gh_api(
+            f"/repos/{repo}/issues/{pr_number}/comments?per_page=100&page={page}"
+        )
+        if not isinstance(batch, list) or not batch:
+            break
+        comments.extend(batch)
+        if len(batch) < 100:
+            break
+    return comments
+
+
 def autofix_attempts(comments):
     return [c for c in comments or []
             if AUTOFIX_MARKER in (c.get("body") or "")]
@@ -169,12 +188,24 @@ def add_label(repo, pr_number, name):
 
 def remove_label(repo, pr_number, name):
     gh_api(f"/repos/{repo}/issues/{pr_number}/labels/"
-           f"{urllib.request.quote(name, safe='')}", method="DELETE")
+           f"{urllib.parse.quote(name, safe='')}", method="DELETE")
+
+
+def _parse_int(value):
+    try:
+        num = int(str(value).strip())
+        return num if num > 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def discover_pr_number(repo):
-    if os.environ.get("PR_NUMBER"):
-        return int(os.environ["PR_NUMBER"])
+    env_pr = os.environ.get("PR_NUMBER", "").strip()
+    if env_pr:
+        parsed = _parse_int(env_pr)
+        if parsed is not None:
+            return parsed
+        print(f"Ignoring non-numeric PR_NUMBER={env_pr!r}", file=sys.stderr)
     event_path = os.environ.get("GITHUB_EVENT_PATH") or ""
     head_branch = os.environ.get("HEAD_BRANCH") or ""
     if event_path and os.path.isfile(event_path):
@@ -184,19 +215,23 @@ def discover_pr_number(repo):
         except Exception:
             event = {}
         for key in ("pull_request", "issue"):
-            if (event.get(key) or {}).get("number"):
-                return int(event[key]["number"])
+            num = _parse_int((event.get(key) or {}).get("number"))
+            if num is not None:
+                return num
         for key in ("workflow_run", "check_suite"):
             prs = (event.get(key) or {}).get("pull_requests") or []
             if prs:
-                return int(prs[0]["number"])
+                num = _parse_int(prs[0].get("number"))
+                if num is not None:
+                    return num
             head_branch = head_branch or (event.get(key) or {}).get(
                 "head_branch") or ""
     if head_branch:
-        prs = gh_api(f"/repos/{repo}/pulls?state=open&head="
-                     f"{repo.split('/')[0]}:{head_branch}") or []
+        owner = repo.split("/")[0]
+        encoded_head = urllib.parse.quote(f"{owner}:{head_branch}", safe=":")
+        prs = gh_api(f"/repos/{repo}/pulls?state=open&head={encoded_head}") or []
         if prs:
-            return int(prs[0]["number"])
+            return _parse_int(prs[0].get("number"))
     return None
 
 
@@ -245,8 +280,7 @@ def evaluate(repo, pr_number, mode="evaluate"):
         print("Fork PR — auto-merge never merges forks.")
         return 0
     head_sha, head_ref = head.get("sha") or "", head.get("ref") or ""
-    comments = gh_api(f"/repos/{repo}/issues/{pr_number}/comments"
-                      "?per_page=100") or []
+    comments = fetch_all_comments(repo, pr_number)
 
     if pr.get("mergeable") is False:
         upsert_status(repo, pr_number, comments,
@@ -352,6 +386,10 @@ def _self_test():
     runs = [{"name": "CI / test", "status": "completed",
              "conclusion": "success"},
             {"name": "PR-Agent + Sign-off / auto-review",
+             "status": "in_progress", "conclusion": None},
+            {"name": "auto-review / pr_agent_job",
+             "status": "in_progress", "conclusion": None},
+            {"name": "CodeRabbit",
              "status": "in_progress", "conclusion": None}]
     assert classify_checks(runs, [])[0] == "green"
     runs[0]["conclusion"] = "failure"
@@ -373,17 +411,29 @@ def _self_test():
     assert review_gate(comments, "def")[0] == "waiting"
     assert review_gate([], "abc")[0] == "waiting"
     assert is_bot_check("Workflow Failure to Auto-PR / fix")
+    assert is_bot_check("auto-review / pr_agent_job")
+    assert is_bot_check("pr_agent")
+    assert is_bot_check("cubic · AI code reviewer")
     assert not is_bot_check("CodeQL Advanced / Analyze")
+    assert not is_bot_check("test")
     assert len(autofix_attempts([{"body": f"{AUTOFIX_MARKER}abc -->"}])) == 1
     old_pr = os.environ.get("PR_NUMBER")
+    old_ev = os.environ.get("GITHUB_EVENT_PATH")
     try:
         os.environ["PR_NUMBER"] = "42"
         assert discover_pr_number("JWEB0689/github-auto-pr") == 42
+        os.environ["PR_NUMBER"] = "not-a-number"
+        os.environ["GITHUB_EVENT_PATH"] = ""
+        assert discover_pr_number("JWEB0689/github-auto-pr") is None
     finally:
         if old_pr is None:
             os.environ.pop("PR_NUMBER", None)
         else:
             os.environ["PR_NUMBER"] = old_pr
+        if old_ev is None:
+            os.environ.pop("GITHUB_EVENT_PATH", None)
+        else:
+            os.environ["GITHUB_EVENT_PATH"] = old_ev
     print("Self-test passed!")
     return 0
 
