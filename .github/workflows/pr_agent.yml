@@ -44,6 +44,9 @@ jobs:
       issues: write
       pull-requests: write
       contents: write
+      checks: read
+      statuses: read
+      actions: read
     steps:
       - name: Resolve PR Number and Head Ref
         id: meta
@@ -110,3 +113,22 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/qodo_review.py -o /tmp/qodo_review.py
           python3 /tmp/qodo_review.py
+
+      # GitHub Actions suppresses issue_comment triggers created by GITHUB_TOKEN,
+      # so evaluate auto-merge directly once the review comment has been posted.
+      - name: Evaluate auto-merge after review
+        if: ${{ steps.meta.outputs.skip != 'true' && steps.cmd.outputs.handled != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
+          MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
+          GEMINI_MODEL: ${{ inputs.model }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          AUTO_MERGE_MODE: evaluate
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/auto_merge.py -o /tmp/auto_merge.py
+          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/autofix.py -o /tmp/autofix.py
+          python3 /tmp/auto_merge.py
