@@ -530,14 +530,21 @@ def do_auto_merge(repo, pr_number, arg):
               if r.get("conclusion") in ("failure", "timed_out",
                                          "cancelled", "action_required")]
     pending = [r["name"] for r in real if r.get("status") != "completed"]
+    seen_failed = {n.lower() for n in failed}
+    seen_pending = {n.lower() for n in pending}
     for s in status.get("statuses") or []:
         ctx = (s.get("context") or "").lower()
         if any(h in ctx for h in bot_hints):
             continue
+        name = s.get("context") or "status"
         if s.get("state") in ("failure", "error"):
-            failed.append(s.get("context") or "status")
+            if name.lower() not in seen_failed:
+                failed.append(name)
+                seen_failed.add(name.lower())
         elif s.get("state") == "pending":
-            pending.append(s.get("context") or "status")
+            if name.lower() not in seen_pending:
+                pending.append(name)
+                seen_pending.add(name.lower())
     if pr.get("mergeable") is False:
         return post_comment(repo, pr_number,
                             "🚦 **Gemini Muse — /auto-merge**\n\nArmed, but "
