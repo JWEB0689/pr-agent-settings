@@ -129,6 +129,4 @@ jobs:
           PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
           AUTO_MERGE_MODE: evaluate
         run: |
-          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/auto_merge.py -o /tmp/auto_merge.py
-          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/autofix.py -o /tmp/autofix.py
-          python3 /tmp/auto_merge.py
+          python3 scripts/auto_merge.py
