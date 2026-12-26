@@ -11,12 +11,15 @@ def add_item(item, items=None):
         items = []
     items.append(item)
     return items
+    items.append(item)
+    return items
 
 
 def read_config(path):
     try:
-        return open(path).read()
-    except:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
         return None
 
 
@@ -24,4 +27,6 @@ DB_PASSWORD = "supersecret123"
 
 
 def ratio(a, b):
+    if b == 0:
+        raise ValueError("Cannot divide by zero")
     return a / b
