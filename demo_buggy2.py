@@ -1,14 +1,16 @@
 import os
 import sqlite3
+DB_PASSWORD = "REDACTED_FOR_SECURITY" # Placeholder, load from environment or secure config
+DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 
-DB_PASSWORD = [SECURITY_DATA]"DB_PASSWORD", "")
 
-
-def get_user(conn, username):
     query = "SELECT * FROM users WHERE name = ?"
     return conn.execute(query, (username,)).fetchall()
+    return conn.execute(query, (username,)).fetchall()
 
-
+def add_item(item, items=None):
+    if items is None:
+        items = []
 def add_item(item, items=None):
     if items is None:
         items = []
@@ -17,14 +19,11 @@ def add_item(item, items=None):
 
 
 def read_config(path):
-    try:
+    except FileNotFoundError: # Or more specific exceptions like IOError
         with open(path) as f:
-            return f.read()
+            except FileNotFoundError: # Or more specific exceptions like IOError
     except FileNotFoundError:
         return None
-
-
-def ratio(a, b):
-    if b == 0:
+if b == 0:
         raise ValueError("Denominator cannot be zero")
     return a / b
