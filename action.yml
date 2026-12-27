@@ -1,0 +1,60 @@
+name: "Gemini Muse PR-Agent"
+description: "Free, open-source Qodo-parity AI code reviewer, auto-fixer, and slash-command suite powered by your Gemini API key."
+branding:
+  icon: "check-circle"
+  color: "blue"
+
+inputs:
+  gemini-api-key:
+    description: "Google Gemini API key (free tier from Google AI Studio works)"
+    required: true
+  github-token:
+    description: "GitHub token for posting comments, labels, and inline suggestions"
+    required: false
+    default: ${{ github.token }}
+  model:
+    description: "Gemini model to use (default: gemini-4-hydrogen)"
+    required: false
+    default: "gemini-4-hydrogen"
+  review-effort:
+    description: "Model routing mode: auto (uses fast model on tiny/docs diffs) or full"
+    required: false
+    default: "auto"
+  pr-number:
+    description: "Pull request number (auto-detected from PR or comment events if omitted)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Run Gemini Muse
+      shell: bash
+      env:
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GEMINI_MODEL: ${{ inputs.model }}
+        GEMINI_REVIEW_EFFORT: ${{ inputs.review-effort }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number || github.event.issue.number }}
+        COMMENT_BODY: ${{ github.event.comment.body }}
+        ASK_LINE_PATH: ${{ github.event.comment.path }}
+        ASK_LINE_LINE: ${{ github.event.comment.line || github.event.comment.original_line }}
+      run: |
+        if [[ -z "$PR_NUMBER" ]]; then
+          echo "No PR number found in event context; skipping."
+          exit 0
+        fi
+        if [[ "${{ github.event_name }}" == "issue_comment" || "${{ github.event_name }}" == "pull_request_review_comment" ]]; then
+          if [[ "$COMMENT_BODY" == /* && "$COMMENT_BODY" != /review* && "$COMMENT_BODY" != /improve* ]]; then
+            python3 "${{ github.action_path }}/scripts/pr_commands.py"
+            exit 0
+          fi
+        fi
+        python3 "${{ github.action_path }}/scripts/qodo_review.py"

@@ -50,10 +50,17 @@ Copy [`.github/workflows/pr-agent-repo-trigger.yml`](.github/workflows/pr-agent-
 | `/security`, `/merge_ready`, `/release_notes` | ✅ | ❌ | ❌ |
 | Auto-PR from issues + CI failures | ✅ | ❌ | ❌ |
 | Repo-wide `/improve` | ✅ | ❌ | ❌ |
+| **Merge Risk score + auto `Merge Risk:` labels** | ✅ | ✅ (Paid) | ❌ |
+| **Custom Rules (`.muse/rules.md`, `CLAUDE.md`, `AGENTS.md`)** | ✅ | ✅ (Paid) | ❌ |
+| **Linked GitHub Issue acceptance-criteria check** | ✅ | ✅ (Paid) | ❌ |
+| **Cross-file caller context (`git grep`, zero hosted index)** | ✅ | ✅ (Paid) | ❌ |
+| **Persistent `/dismiss <id> <reason>` memory** | ✅ | ✅ (Paid) | ❌ |
+| **Review Effort auto model routing (cost saver)** | ✅ | ✅ (Paid) | ❌ |
+| **Local CLI pre-PR review (`--local`)** | ✅ | ✅ (Paid) | ❌ |
 | Closed-PR / bot-loop guards | ✅ | — | — |
 
 Commands: `/review` `/improve` `/improve-code-review` `/describe` `/ask` `/ask_line`
-`/sign-off` `/implement` `/security` `/merge_ready` `/release_notes` `/test`
+`/sign-off` `/dismiss` `/implement` `/security` `/merge_ready` `/release_notes` `/test`
 `/add_docs` `/analyze` `/similar_issue` `/find_similar_component`
 `/update_changelog` `/generate_labels` `/custom_prompt` `/config` `/help`
 
@@ -65,3 +72,40 @@ gh secret set GEMINI_API_KEY   # free key from https://aistudio.google.com/apike
 ```
 
 Commit the workflow, open a PR — Gemini Muse reviews it automatically.
+
+## Drop-In GitHub Action (For Any Open-Source Repo)
+
+Anyone can use Gemini Muse in 10 lines with zero external servers and a free Gemini API key:
+
+```yaml
+name: Gemini Muse Review
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened, synchronize]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  muse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: JWEB0689/pr-agent-settings@main
+        with:
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+```
+
+## Local CLI Pre-PR Review (No GitHub Actions Needed)
+
+```bash
+GEMINI_API_KEY=your_key python3 scripts/qodo_review.py --local origin/main
+```
+
+Add custom team standards in `.muse/rules.md` (or `CLAUDE.md` / `AGENTS.md`) and Gemini Muse will enforce them with citations on every review.

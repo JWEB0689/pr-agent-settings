@@ -20,6 +20,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -41,6 +42,7 @@ REVIEW_MARKER = "<!-- muse-qodo:review -->"
 FIXER_MARKER = "<!-- muse-qodo:fixer -->"
 
 TIPS = [
+    "Dismiss false positives permanently with `/dismiss <id> false_positive` (or `intentional` / `deferred`).",
     "💡 Did you know, you can tick the 'Sign-Off & Commit All Fixes' checkbox in the review or comment /sign-off to apply and commit all fixes in one shot",
     "💡 Did you know, every finding includes a copyable 'Agent prompt' block tailored for AI coding assistants",
     "💡 Did you know, you can comment /review or /describe to re-run Gemini Muse, /ask <question> to ask about the PR, or /sign-off to apply all fixes",
@@ -240,7 +242,13 @@ def render_summary_comment(repo, pr_number, pr_files, analysis):
     if isinstance(pr_types, str):
         pr_types = [pr_types]
     effort = s.get("effort") or "🕐 10-20 Minutes"
-    badges = " ".join(f"<code>{html.escape(b)}</code>" for b in pr_types + [effort])
+    risk = s.get("merge_risk") or {}
+    risk_level = (risk.get("level") or "").strip().capitalize()
+    risk_icon = {"Low": "🟢", "Medium": "🟡", "High": "🔴"}.get(risk_level, "")
+    badge_items = list(pr_types) + [effort]
+    if risk_icon:
+        badge_items.append(f"{risk_icon} Merge Risk: {risk_level}")
+    badges = " ".join(f"<code>{html.escape(b)}</code>" for b in badge_items)
 
     ai_bullets = s.get("ai_description") or ["Updates repository files as shown in the diff."]
     if isinstance(ai_bullets, str):
@@ -330,6 +338,19 @@ def render_summary_comment(repo, pr_number, pr_files, analysis):
 
     files_section = "\n\n".join(group_html)
 
+    risk_block = ""
+    if risk_level in ("Low", "Medium", "High"):
+        br = html.escape(str(risk.get("blast_radius") or "Low"))
+        cx = html.escape(str(risk.get("complexity") or "Low"))
+        pd = html.escape(str(risk.get("potential_damage") or "Low"))
+        rat = html.escape(str(risk.get("rationale") or ""))
+        risk_block = (
+            f"\n\n| Merge Risk | Blast Radius | Behavioral Complexity | Potential Damage |\n"
+            f"|---|---|---|---|\n"
+            f"| {risk_icon} **{risk_level}** | {br} | {cx} | {pd} |"
+            + (f"\n\n> {rat}" if rat else "")
+        )
+
     return f"""{SUMMARY_MARKER}
 <h3><img src="{MUSE_CAT_URL}" width="28" align="absmiddle" alt="Gemini Muse"> PR Summary by Gemini Muse</h3>
 
@@ -384,7 +405,7 @@ def render_summary_comment(repo, pr_number, pr_files, analysis):
 
 {alt_section}
 
->**Recommendation:** {recommendation}
+>**Recommendation:** {recommendation}{risk_block}
 
 </dd>
 </dl>
@@ -462,6 +483,7 @@ Gemini Muse reviewed your code and found no material issues that require review"
             items_html = [badge_img]
             for f in group:
                 title = html.escape(f.get("title") or "Code issue")
+                fid = finding_id(f)
                 cat = html.escape(f.get("category") or "🐞 Bug")
                 aspect = html.escape(f.get("aspect") or "≡ Correctness")
                 fpath = f.get("file") or "unknown"
@@ -488,7 +510,7 @@ Gemini Muse reviewed your code and found no material issues that require review"
                 )
 
                 items_html.append(f"""<details open>
-<summary>  {idx}.  {title} <code>{sev_pill}</code> <code>{cat}</code> <code>{aspect}</code></summary>
+<summary>  {idx}.  {title} <code>{sev_pill}</code> <code>{cat}</code> <code>{aspect}</code> <code>#{fid}</code></summary>
 
 <br/>
 
@@ -541,7 +563,7 @@ Gemini Muse reviewed your code and found no material issues that require review"
         signoff_box = (
             f"### 🚀 One-button resolve\n\n"
             f"- [ ] <!-- muse-sign-off --> **Resolve all — commit every fix** — "
-            f"One tick (or comment `/sign-off`) applies the {len(findings)} fix(es) above, runs verification, commits to this PR branch, and auto-merge re-evaluates when green. Side-by-side diffs are in the Fixer comment below.\n\n"
+            f"One tick (or comment `/sign-off`; or `/dismiss <id> false_positive` to permanently dismiss a finding) applies the {len(findings)} fix(es) above, runs verification, commits to this PR branch, and auto-merge re-evaluates when green. Side-by-side diffs are in the Fixer comment below.\n\n"
             f"<a href=\"https://github.com/{repo}/pull/{pr_number}#issuecomment-new\">"
             f"<img src=\"https://img.shields.io/badge/✍️_Sign--Off_%26_Commit_Fixes-2ea44f?style=for-the-badge&logo=github\" alt=\"Sign-Off & Commit Fixes\"></a> "
             f"<a href=\"https://github.com/{repo}/actions\">"
@@ -729,6 +751,13 @@ Review like a lazy senior dev: do not flag pure style, formatting, or speculativ
     "headline": "Concise 1-line imperative summary of the PR (e.g. 'Restore ARM64 APK builds with Tailwind v3 compatibility')",
     "pr_types": ["🐞 Bug fix", "⚙️ Configuration changes"],
     "effort": "🕐 10-20 Minutes",
+    "merge_risk": {
+      "level": "Low | Medium | High",
+      "blast_radius": "Low | Medium | High",
+      "complexity": "Low | Medium | High",
+      "potential_damage": "Low | Medium | High",
+      "rationale": "1-sentence explanation of the merge risk score."
+    },
     "ai_description": [
       "First key accomplishment bullet",
       "Second key accomplishment bullet"
@@ -776,6 +805,8 @@ Rules:
 1. If the PR is clean and has no material bugs, security issues, or broken logic, return `"findings": []`. Do NOT invent nitpicks.
 2. In `mermaid_diagram`, ALWAYS quote node labels like `NodeId["Label text"]` so parentheses or slashes never break Mermaid parsing. Use `graph TD`.
 3. For every finding, `start_line` and `end_line` must be 1-based line numbers in the NEW version of `file`, `original_code` must match those lines, and `fixed_code` must be the exact drop-in fix.
+4. If repository rules (`.muse/rules.md`, `CLAUDE.md`, `AGENTS.md`, `.pr_agent.toml`) are provided, enforce them and cite the exact rule when flagging a `📘 Rule violation`.
+5. If linked GitHub Issue acceptance criteria are provided, verify the diff satisfies them and flag missing requirements as `📎 Requirement gap`.
 """
 
 
@@ -794,12 +825,172 @@ def load_state(existing_comments):
     return None
 
 
-def merge_findings(previous, new, delta_files):
-    """Carry untouched findings, resolve ones whose code changed away, add new."""
+LINKED_ISSUE_RE = re.compile(
+    r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b"
+)
+RISK_LABEL_COLORS = {
+    "Low": "0e8a16",
+    "Medium": "fbca04",
+    "High": "d93f0b",
+}
+LIGHT_MODEL = "gemini-2.5-flash"
+RULE_FILES = (".muse/rules.md", "CLAUDE.md", "AGENTS.md", ".pr_agent.toml")
+SYMBOL_DEF_RE = re.compile(
+    r"^\+\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|fn|func)\s+([A-Za-z_][A-Za-z0-9_]{2,})"
+)
+
+
+def extract_linked_issue_numbers(pr_title, pr_body, limit=3):
+    seen, nums = set(), []
+    for m in LINKED_ISSUE_RE.finditer(f"{pr_title or ''}\n{pr_body or ''}"):
+        n = m.group(1)
+        if n not in seen:
+            seen.add(n)
+            nums.append(n)
+            if len(nums) >= limit:
+                break
+    return nums
+
+
+def fetch_linked_issues(repo, pr_title, pr_body):
+    nums = extract_linked_issue_numbers(pr_title, pr_body)
+    blocks = []
+    for n in nums:
+        issue = gh_api(f"/repos/{repo}/issues/{n}")
+        if issue and not issue.get("pull_request"):
+            title = issue.get("title") or ""
+            body = (issue.get("body") or "")[:2000]
+            blocks.append(f"### Linked Issue #{n}: {title}\n{body}")
+    return "\n\n".join(blocks)
+
+
+def load_repo_instructions(repo=None, local_only=False):
+    chunks = []
+    for fname in RULE_FILES:
+        content = ""
+        if os.path.isfile(fname):
+            try:
+                with open(fname, "r", encoding="utf-8", errors="ignore") as fh:
+                    content = fh.read()[:3000]
+            except Exception:
+                content = ""
+        elif not local_only and repo:
+            try:
+                doc = gh_api(f"/repos/{repo}/contents/{fname}")
+                if doc and doc.get("content"):
+                    content = base64.b64decode(doc["content"]).decode("utf-8", "ignore")[:3000]
+            except Exception:
+                content = ""
+        if content.strip():
+            chunks.append(
+                f"--- {fname} (repository rules/instructions; enforce and cite where relevant) ---\n{content}"
+            )
+    return "\n\n".join(chunks)
+
+
+def gather_caller_context(review_files, max_chars=4000):
+    """Lightweight codebase-wide caller lookup via local git grep (zero external index)."""
+    changed_paths = {f.get("filename") for f in review_files if f.get("filename")}
+    symbols = []
+    for f in review_files[:15]:
+        for ln in (f.get("patch") or "").splitlines():
+            m = SYMBOL_DEF_RE.match(ln)
+            if m and m.group(1) not in symbols:
+                symbols.append(m.group(1))
+    if not symbols:
+        return ""
+    lines_out = []
+    total = 0
+    for sym in symbols[:8]:
+        try:
+            proc = subprocess.run(
+                ["git", "grep", "-n", "-F", sym],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if proc.returncode != 0:
+                continue
+            hits = []
+            for row in proc.stdout.splitlines():
+                path = row.split(":", 1)[0]
+                if path in changed_paths:
+                    continue
+                hits.append(row[:200])
+                if len(hits) >= 4:
+                    break
+            if hits:
+                block = f"Callers of `{sym}`:\n" + "\n".join(f"  {h}" for h in hits)
+                if total + len(block) > max_chars:
+                    break
+                lines_out.append(block)
+                total += len(block)
+        except Exception:
+            continue
+    return "\n".join(lines_out)
+
+
+def select_review_model(requested_model, review_files):
+    """Review Effort Mode: route tiny/docs-only diffs to fast model when effort=auto."""
+    effort_mode = (os.environ.get("GEMINI_REVIEW_EFFORT") or "auto").strip().lower()
+    if effort_mode == "full" or requested_model != DEFAULT_MODEL:
+        return requested_model
+    if not review_files:
+        return requested_model
+    total_changes = sum((f.get("additions", 0) + f.get("deletions", 0)) for f in review_files)
+    all_docs = all((f.get("filename") or "").lower().endswith(DOCS_ONLY) for f in review_files)
+    sensitive = any(
+        any(tok in (f.get("filename") or "").lower() for tok in ("auth", "sec", "crypt", "token", "workflow", "secret"))
+        for f in review_files
+    )
+    if (all_docs or total_changes <= 30) and not sensitive and len(review_files) <= 3:
+        return LIGHT_MODEL
+    return requested_model
+
+
+def sync_risk_label(repo, pr_number, risk_level):
+    """Apply Merge Risk: Low|Medium|High label and clear stale risk labels."""
+    level = (risk_level or "").strip().capitalize()
+    if level not in RISK_LABEL_COLORS:
+        return
+    target = f"Merge Risk: {level}"
+    try:
+        existing = gh_api(f"/repos/{repo}/labels?per_page=100") or []
+        names = {l.get("name") for l in existing if isinstance(l, dict)}
+        if target not in names:
+            gh_api(
+                f"/repos/{repo}/labels",
+                method="POST",
+                payload={
+                    "name": target,
+                    "color": RISK_LABEL_COLORS[level],
+                    "description": f"Gemini Muse estimated merge risk: {level}",
+                },
+            )
+        issue = gh_api(f"/repos/{repo}/issues/{pr_number}") or {}
+        cur_labels = [l.get("name") for l in (issue.get("labels") or []) if isinstance(l, dict)]
+        for old in cur_labels:
+            if old and old.startswith("Merge Risk:") and old != target:
+                gh_api(
+                    f"/repos/{repo}/issues/{pr_number}/labels/{urllib.parse.quote(old, safe='')}",
+                    method="DELETE",
+                )
+        if target not in cur_labels:
+            gh_api(
+                f"/repos/{repo}/issues/{pr_number}/labels",
+                method="POST",
+                payload={"labels": [target]},
+            )
+    except Exception as exc:
+        print(f"Risk label sync skipped: {exc}", file=sys.stderr)
+
+
+def merge_findings(previous, new, delta_files, dismissed_ids=None):
+    """Carry untouched findings, resolve ones whose code changed away, suppress dismissed, add new."""
+    dismissed_ids = set(dismissed_ids or ())
     active, resolved = [], []
     new_ids = {finding_id(f) for f in new}
     for f in previous or []:
-        if finding_id(f) in new_ids:
+        fid = finding_id(f)
+        if fid in dismissed_ids or fid in new_ids:
             continue
         path = f.get("file") or ""
         orig = (f.get("original_code") or "").strip()
@@ -812,11 +1003,12 @@ def merge_findings(previous, new, delta_files):
                 resolved.append(f)
                 continue
         active.append(f)
-    seen = {finding_id(f) for f in active}
+    seen = {finding_id(f) for f in active} | dismissed_ids
     for f in new:
-        if finding_id(f) not in seen:
+        fid = finding_id(f)
+        if fid not in seen:
             active.append(f)
-            seen.add(finding_id(f))
+            seen.add(fid)
     return active, resolved
 
 
@@ -880,45 +1072,51 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
             except Exception:
                 pass
 
-    instructions = ""
-    for fname in (".pr_agent.toml", "AGENTS.md"):
-        try:
-            doc = gh_api(f"/repos/{repo}/contents/{fname}")
-            if doc and doc.get("content"):
-                import base64 as _b64
-                instructions += f"\n--- {fname} (repository instructions; follow where relevant) ---\n" + _b64.b64decode(doc["content"]).decode("utf-8", "ignore")[:3000]
-        except Exception:
-            pass
+    instructions = load_repo_instructions(repo=repo, local_only=False)
+    linked_issues = fetch_linked_issues(repo, pr_title, pr_body)
+    caller_context = gather_caller_context(review_files)
+    effective_model = select_review_model(model, review_files)
+
     prompt = (
         f"{REVIEW_PROMPT_SCHEMA}\n{instructions}\n\n"
         f"PR TITLE: {pr_title}\n"
         f"PR DESCRIPTION:\n{pr_body}\n\n"
-        f"--- CHANGED FILES DIFF ---\n{diff_context}\n--- END DIFF ---\n"
     )
+    if linked_issues:
+        prompt += f"--- LINKED ISSUES / ACCEPTANCE CRITERIA ---\n{linked_issues}\n--- END LINKED ISSUES ---\n\n"
+    prompt += f"--- CHANGED FILES DIFF ---\n{diff_context}\n--- END DIFF ---\n"
+    if caller_context:
+        prompt += f"\n--- CROSS-FILE CALLER CONTEXT (git grep) ---\n{caller_context}\n"
     if file_contexts:
         prompt += f"\n--- NUMBERED FILE CONTENTS (NEW VERSION) ---\n{json.dumps(file_contexts, indent=2)}\n"
 
-    print(f"==> Querying Gemini ({model}) for Qodo-style PR Summary & Code Review...")
-    analysis = call_gemini(api_key, model, prompt)
+    print(f"==> Querying Gemini ({effective_model}) for Qodo-style PR Summary & Code Review...")
+    analysis = call_gemini(api_key, effective_model, prompt)
     if not analysis or not isinstance(analysis, dict):
         print("Gemini failed to return valid analysis JSON.", file=sys.stderr)
         return False
 
     cleanup_legacy_pr_agent_comments(repo, existing_comments)
 
+    dismissed = (state or {}).get("dismissed") or []
+    dismissed_ids = {d.get("id") for d in dismissed if isinstance(d, dict) and d.get("id")}
     new_findings = (analysis.get("review") or {}).get("findings") or []
     if mode == "incremental" and state:
-        findings, resolved = merge_findings(state.get("findings") or [], new_findings, delta_files)
+        findings, resolved = merge_findings(
+            state.get("findings") or [], new_findings, delta_files, dismissed_ids=dismissed_ids
+        )
     else:
-        findings, resolved = new_findings, []
+        findings = [f for f in new_findings if finding_id(f) not in dismissed_ids]
+        resolved = []
     analysis.setdefault("review", {})["findings"] = findings
 
     import datetime
     history = (state or {}).get("history") or []
     history = (history + [f"{datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M} UTC · "
                            f"`{head_sha[:7]}` · {mode} · {len(findings)} active"
-                           + (f", {len(resolved)} resolved" if resolved else "")])[-10:]
-    new_state = {"sha": head_sha, "findings": findings, "history": history}
+                           + (f", {len(resolved)} resolved" if resolved else "")
+                           + (f", {len(dismissed)} dismissed" if dismissed else "")])[-10:]
+    new_state = {"sha": head_sha, "findings": findings, "dismissed": dismissed, "history": history}
     state_b64 = base64.b64encode(json.dumps(new_state).encode("utf-8")).decode("ascii")
 
     summary_md = render_summary_comment(repo, pr_number, pr_files, analysis)
@@ -926,6 +1124,11 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
     if resolved:
         review_md += "\n\n#### ✅ Resolved since last review\n" + "\n".join(
             f"- ~~{f.get('title') or 'finding'}~~ (`{f.get('file')}`)" for f in resolved)
+    if dismissed:
+        review_md += "\n\n#### 🙈 Dismissed findings\n" + "\n".join(
+            f"- ~~{d.get('title') or d.get('id')}~~ (`{d.get('id')}`, {d.get('reason', 'dismissed')})"
+            for d in dismissed
+        )
     if len(history) > 1:
         review_md += ("\n\n<details><summary>Previous reviews</summary>\n\n"
                       + "\n".join(f"- {h}" for h in history[:-1]) + "\n</details>")
@@ -936,9 +1139,67 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
     upsert_comment(repo, pr_number, REVIEW_MARKER, review_md, existing_comments)
     upsert_comment(repo, pr_number, FIXER_MARKER, fixer_md, existing_comments)
 
+    risk_level = ((analysis.get("summary") or {}).get("merge_risk") or {}).get("level")
+    if risk_level:
+        sync_risk_label(repo, pr_number, risk_level)
+
     if findings:
         post_inline_suggestions(repo, pr_number, head_sha, findings, pr_files)
 
+    return True
+
+
+def run_local_review(base_ref, api_key, model=DEFAULT_MODEL):
+    """Run Gemini Muse review locally against git diff (CLI / MCP pre-PR mode)."""
+    diff_cmd = ["git", "diff", base_ref] if base_ref else ["git", "diff", "HEAD"]
+    diff_proc = subprocess.run(diff_cmd, capture_output=True, text=True, check=False)
+    diff_text = diff_proc.stdout
+    if not diff_text.strip() and not base_ref:
+        diff_proc = subprocess.run(["git", "diff", "--cached"], capture_output=True, text=True, check=False)
+        diff_text = diff_proc.stdout
+    if not diff_text.strip():
+        print("No local git diff found to review.")
+        return True
+
+    names_cmd = (["git", "diff", "--name-only", base_ref] if base_ref else ["git", "diff", "--name-only", "HEAD"])
+    names = [n.strip() for n in subprocess.run(names_cmd, capture_output=True, text=True, check=False).stdout.splitlines() if n.strip()]
+    review_files = [{"filename": n, "patch": diff_text[:4000], "additions": diff_text.count("\n+"), "deletions": diff_text.count("\n-")} for n in names]
+
+    instructions = load_repo_instructions(local_only=True)
+    caller_context = gather_caller_context(review_files)
+    effective_model = select_review_model(model, review_files)
+
+    prompt = (
+        f"{REVIEW_PROMPT_SCHEMA}\n{instructions}\n\n"
+        f"LOCAL PRE-PR DIFF ({base_ref or 'working tree'}):\n"
+        f"--- CHANGED FILES DIFF ---\n{diff_text[:30000]}\n--- END DIFF ---\n"
+    )
+    if caller_context:
+        prompt += f"\n--- CROSS-FILE CALLER CONTEXT (git grep) ---\n{caller_context}\n"
+
+    analysis = call_gemini(api_key, effective_model, prompt)
+    if not analysis or not isinstance(analysis, dict):
+        print("Gemini failed to return valid analysis JSON.", file=sys.stderr)
+        return False
+
+    s = analysis.get("summary") or {}
+    risk = s.get("merge_risk") or {}
+    findings = (analysis.get("review") or {}).get("findings") or []
+    print(f"# Gemini Muse Local Review ({effective_model})\n")
+    print(f"**Summary:** {s.get('headline') or 'Local changes'}")
+    if risk.get("level"):
+        print(f"**Merge Risk:** {risk.get('level')} (Blast: {risk.get('blast_radius', '?')}, Complexity: {risk.get('complexity', '?')}, Damage: {risk.get('potential_damage', '?')})")
+    if not findings:
+        print("\n✅ Great, no material issues found!")
+        return True
+    print(f"\n## Findings ({len(findings)})\n")
+    for idx, f in enumerate(findings, 1):
+        print(f"### {idx}. [{f.get('severity', 'Medium')}] {f.get('title', 'Issue')} (`{f.get('file')}:{f.get('start_line')}` · `#{finding_id(f)}`)")
+        print(f"{f.get('description', '')}\n")
+        if f.get("original_code") or f.get("fixed_code"):
+            print("```diff")
+            print(build_diff_snippet(f.get("original_code", ""), f.get("fixed_code", "")))
+            print("```\n")
     return True
 
 
@@ -952,6 +1213,13 @@ def _self_test():
             "headline": "Restore ARM64 APK builds with Tailwind v3 compatibility",
             "pr_types": ["🐞 Bug fix", "⚙️ Configuration changes"],
             "effort": "🕐 10-20 Minutes",
+            "merge_risk": {
+                "level": "Low",
+                "blast_radius": "Low",
+                "complexity": "Low",
+                "potential_damage": "Low",
+                "rationale": "Single dependency version pin with isolated impact.",
+            },
             "ai_description": [
                 "Restore compatibility between Tailwind and the existing PostCSS configuration to unblock the ARM64 APK build.",
                 "Update the lockfile so CI installs a compatible Tailwind v3 dependency graph.",
@@ -1008,6 +1276,14 @@ def _self_test():
     assert "One-button resolve" in f_md and "Resolve all" in f_md
     assert "❌ Before" in f_md and "✅ After" in f_md
     assert f_md.index("muse-sign-off") < f_md.index("Fix 1:")
+    assert "Merge Risk: Low" in s_md
+    assert "Blast Radius" in s_md
+    assert extract_linked_issue_numbers("Fixes #12", "Closes #34 and resolves #12") == ["12", "34"]
+    assert select_review_model(DEFAULT_MODEL, [{"filename": "README.md", "additions": 5, "deletions": 2}]) == LIGHT_MODEL
+    assert select_review_model(DEFAULT_MODEL, [{"filename": "auth/token.py", "additions": 5, "deletions": 2}]) == DEFAULT_MODEL
+    f0 = sample_analysis["review"]["findings"][0]
+    act, _ = merge_findings([f0], [f0], set(), dismissed_ids={finding_id(f0)})
+    assert act == [], "dismissed finding should be suppressed"
     print("Self-test passed!")
 
 
@@ -1015,6 +1291,15 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         _self_test()
         sys.exit(0)
+    if "--local" in sys.argv:
+        api_key = os.environ.get("GEMINI_API_KEY")
+        if not api_key:
+            print("Usage: GEMINI_API_KEY=... python3 scripts/qodo_review.py --local [base_ref]", file=sys.stderr)
+            sys.exit(1)
+        idx = sys.argv.index("--local")
+        base_ref = sys.argv[idx + 1] if idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("-") else ""
+        model = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)
+        sys.exit(0 if run_local_review(base_ref, api_key, model) else 1)
     api_key = os.environ.get("GEMINI_API_KEY")
     repo = os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY")
     pr_number = os.environ.get("PR_NUMBER")

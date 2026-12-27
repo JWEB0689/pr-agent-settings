@@ -22,6 +22,7 @@ Env: GH_TOKEN/GITHUB_TOKEN, GEMINI_API_KEY, GEMINI_MODEL, REPO, PR_NUMBER,
 COMMENT_BODY, optional ASK_LINE_PATH / ASK_LINE_LINE / ASK_LINE_DIFF_HUNK.
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -253,7 +254,7 @@ def do_describe(repo, pr_number, api_key, model):
     return True
 
 
-HELP_TEXT = """🤖 **Gemini Muse commands** (Jeremy's Qodo-parity reviewer, powered by Gemini — not the Qodo service)
+HELP_TEXT = """🤖 **Gemini Muse commands** (Open-source Qodo-parity reviewer, powered by Gemini — free with your own API key)
 
 | Command | What it does |
 |---|---|
@@ -263,6 +264,7 @@ HELP_TEXT = """🤖 **Gemini Muse commands** (Jeremy's Qodo-parity reviewer, pow
 | `/ask <question>` | Answer a question about this PR |
 | `/ask_line path:line <question>` | Answer about specific code lines (or `/ask` in a review comment) |
 | `/sign-off` | Apply, verify, and commit all review fixes to this branch |
+| `/dismiss <id\|num> <reason>` | Permanently dismiss a finding (`false_positive`, `intentional`, `deferred`, `rejected`) so re-reviews never re-flag it |
 | `/update_changelog` | Commit a CHANGELOG.md entry for this PR |
 | `/similar_issue` | Find similar issues/PRs in this repo |
 | `/test [component]` | Generate unit tests for the changed code |
@@ -617,13 +619,108 @@ def do_merge_ready(repo, pr_number, api_key, model):
                         f"🚦 **Gemini Muse — /merge_ready**\n\n{verdict}\n\n| Check | Status |\n|---|---|\n{table}")
 
 
+
+DISMISS_REASONS = {
+    "false_positive": "false_positive",
+    "fp": "false_positive",
+    "intentional": "intentional",
+    "ok": "intentional",
+    "deferred": "deferred",
+    "defer": "deferred",
+    "rejected": "rejected",
+    "reject": "rejected",
+}
+MUSE_STATE_RE = re.compile(r"<!-- muse-state-b64:([A-Za-z0-9+/=]+) -->")
+
+
+def do_dismiss(repo, pr_number, arg):
+    parts = (arg or "").split()
+    if not parts:
+        return post_comment(
+            repo, pr_number,
+            "🙈 **Gemini Muse — /dismiss**\n\n"
+            "Usage: `/dismiss <finding-id-or-number> [false_positive|intentional|deferred|rejected] [note]`\n"
+            "Example: `/dismiss a1b2c3d4 false_positive already validated upstream`"
+        )
+    target = parts[0].lstrip("#").strip().lower()
+    reason_raw = parts[1].lower() if len(parts) > 1 else "intentional"
+    reason = DISMISS_REASONS.get(reason_raw, "intentional")
+    note = " ".join(parts[2:]).strip() if len(parts) > 2 else ("" if reason_raw in DISMISS_REASONS else " ".join(parts[1:]).strip())
+
+    comments = gh_api(f"/repos/{repo}/issues/{pr_number}/comments?per_page=100") or []
+    review_comment, state = None, None
+    for c in comments:
+        m = MUSE_STATE_RE.search(c.get("body") or "")
+        if m:
+            try:
+                state = json.loads(base64.b64decode(m.group(1)).decode("utf-8"))
+                review_comment = c
+                break
+            except Exception:
+                continue
+    if not review_comment or not isinstance(state, dict):
+        return post_comment(repo, pr_number, "🙈 **Gemini Muse — /dismiss**\n\nNo active Gemini Muse review state found on this PR.")
+
+    findings = state.get("findings") or []
+    dismissed = state.get("dismissed") or []
+    matched = None
+    remaining = []
+    for idx, f in enumerate(findings, 1):
+        raw = f"{f.get('file')}:{f.get('start_line') or 0}-{f.get('end_line') or 0}:{f.get('title') or ''}"
+        fid = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        if matched is None and (target == fid or (target.isdigit() and int(target) == idx)):
+            matched = (fid, f)
+        else:
+            remaining.append(f)
+
+    if not matched:
+        return post_comment(
+            repo, pr_number,
+            f"🙈 **Gemini Muse — /dismiss**\n\nNo active finding matched `{target}`. Use the 8-character `#id` or 1-based finding number from the review."
+        )
+
+    fid, fobj = matched
+    dismissed.append({
+        "id": fid,
+        "title": fobj.get("title") or "finding",
+        "file": fobj.get("file") or "",
+        "reason": reason,
+        "note": note,
+    })
+    state["findings"] = remaining
+    state["dismissed"] = dismissed
+    new_b64 = base64.b64encode(json.dumps(state).encode("utf-8")).decode("ascii")
+    old_body = review_comment.get("body") or ""
+    dismiss_line = f"- ~~{fobj.get('title') or fid}~~ (`{fid}`, {reason}" + (f": {note}" if note else "") + ")"
+    if "#### 🙈 Dismissed findings" in old_body:
+        updated_body = old_body.replace(
+            "#### 🙈 Dismissed findings\n",
+            f"#### 🙈 Dismissed findings\n{dismiss_line}\n",
+            1,
+        )
+    else:
+        updated_body = MUSE_STATE_RE.sub(
+            f"#### 🙈 Dismissed findings\n{dismiss_line}\n\n<!-- muse-state-b64:{new_b64} -->",
+            old_body,
+            count=1,
+        )
+    updated_body = MUSE_STATE_RE.sub(f"<!-- muse-state-b64:{new_b64} -->", updated_body, count=1)
+    gh_api(f"/repos/{repo}/issues/comments/{review_comment['id']}", method="PATCH", payload={"body": updated_body})
+    return post_comment(
+        repo, pr_number,
+        f"🙈 **Gemini Muse — /dismiss**\n\nDismissed `{fid}` (*{fobj.get('title') or 'finding'}*) as **{reason}**"
+        + (f" — {note}" if note else "")
+        + f". {len(remaining)} active finding(s) remaining; future incremental reviews will remember this dismissal."
+    )
+
+
 def do_config(repo, pr_number, model):
     body = (f"⚙️ **Gemini Muse — /config**\n\n"
             f"- Engine: Gemini Muse (Jeremy's Qodo-parity reviewer, Gemini-powered — not the Qodo service)\n"
             f"- Model: `{model}` (fallback: {', '.join(FALLBACK_MODELS)})\n"
             f"- Auto-review: on PR opened / ready_for_review / reopened / review_requested\n"
             f"- Commands: comment `/help` for the full list\n"
-            f"- Repo instructions: `.pr_agent.toml` / `AGENTS.md` in this repo are read into review prompts when present\n"
+            f"- Repo rules: `.muse/rules.md`, `CLAUDE.md`, `AGENTS.md`, and `.pr_agent.toml` are enforced when present\n- Linked issues: `Closes #N` / `Fixes #N` requirements are automatically checked\n- Local CLI mode: `GEMINI_API_KEY=... python3 scripts/qodo_review.py --local [origin/main]`\n"
             f"- Cost: your Gemini API key only — no per-seat fee, no trial")
     return post_comment(repo, pr_number, body)
 
@@ -695,6 +792,8 @@ def main():
         return 0 if gemini_comment(
             repo, pr_number, api_key, model, "🤖 **Gemini Muse — /custom_prompt**",
             f"Follow this instruction about the pull request: {prompt_arg}") else 1
+    if low.startswith("/dismiss"):
+        return 0 if do_dismiss(repo, pr_number, arg_of("/dismiss")) else 1
     if low.startswith("/security"):
         return 0 if do_security(repo, pr_number, api_key, model) else 1
     if low.startswith("/auto-merge"):
