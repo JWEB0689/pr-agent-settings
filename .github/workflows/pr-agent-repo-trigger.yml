@@ -84,7 +84,7 @@ jobs:
       MANIFEST_AGENT_URL: ${{ secrets.MANIFEST_AGENT_URL }}
       MANIFEST_AGENT_KEY: ${{ secrets.MANIFEST_AGENT_KEY }}
 
-  # Auto-review on PR open (Qodo-style). Open/ready only, not every push —
+  # Auto-review on PR open (Gemini Muse). Open/ready only, not every push —
   # comment /review to re-run. Dependabot PRs use the two-stage pipeline.
   auto-review:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}

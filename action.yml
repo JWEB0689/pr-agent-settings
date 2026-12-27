@@ -1,5 +1,5 @@
 name: "Gemini Muse PR-Agent"
-description: "Free, open-source Qodo-parity AI code reviewer, auto-fixer, and slash-command suite powered by your Gemini API key."
+description: "Free, open-source AI code reviewer, auto-fixer, and slash-command suite powered by your Gemini API key."
 branding:
   icon: "check-circle"
   color: "blue"
@@ -57,4 +57,4 @@ runs:
             exit 0
           fi
         fi
-        python3 "${{ github.action_path }}/scripts/qodo_review.py"
+        python3 "${{ github.action_path }}/scripts/muse_review.py"

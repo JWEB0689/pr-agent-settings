@@ -6,11 +6,11 @@
   <img src="assets/muse-logo.svg" width="220" alt="Gemini Muse Logo" />
 </p>
 
-This repository houses the central configuration (`.pr_agent.toml`), Qodo-parity review engine ([`scripts/qodo_review.py`](scripts/qodo_review.py)), autonomous repair engine ([`scripts/autofix.py`](scripts/autofix.py)), and reusable GitHub Actions workflows across all repositories owned by [@JWEB0689](https://github.com/JWEB0689).
+This repository houses the central configuration (`.pr_agent.toml`), Gemini Muse review engine ([`scripts/muse_review.py`](scripts/muse_review.py)), autonomous repair engine ([`scripts/autofix.py`](scripts/autofix.py)), and reusable GitHub Actions workflows across all repositories owned by [@JWEB0689](https://github.com/JWEB0689).
 
 ## What Gets Posted on Every PR
 
-On every Pull Request (`opened`, `reopened`, `synchronize`, or `/review`), **Gemini Muse** posts and updates three Qodo-style comments:
+On every Pull Request (`opened`, `reopened`, `synchronize`, or `/review`), **Gemini Muse** posts and updates three structured review comments:
 
 1. **PR Summary by Gemini Muse**:
    - One-line headline + type & effort badges (`🐞 Bug fix`, `⚙️ Configuration changes`, `🕐 10-20 Minutes`)
@@ -37,9 +37,9 @@ On every Pull Request (`opened`, `reopened`, `synchronize`, or `/review`), **Gem
 
 Copy [`.github/workflows/pr-agent-repo-trigger.yml`](.github/workflows/pr-agent-repo-trigger.yml) into the target repo's `.github/workflows/` directory and ensure the `GEMINI_API_KEY` secret is configured.
 
-## Why Gemini Muse instead of Qodo / PR-Agent?
+## Why Gemini Muse?
 
-| | Gemini Muse | Qodo Merge | PR-Agent (OSS) |
+| | Gemini Muse | Paid AI Reviewers | PR-Agent (OSS) |
 |---|---|---|---|
 | Price | Free — your Gemini key only | Per-seat, trial ends | Free — your model key |
 | Review + summary + diagram | ✅ | ✅ | Partial |
@@ -105,7 +105,7 @@ jobs:
 ## Local CLI Pre-PR Review (No GitHub Actions Needed)
 
 ```bash
-GEMINI_API_KEY=your_key python3 scripts/qodo_review.py --local origin/main
+GEMINI_API_KEY=your_key python3 scripts/muse_review.py --local origin/main
 ```
 
 Add custom team standards in `.muse/rules.md` (or `CLAUDE.md` / `AGENTS.md`) and Gemini Muse will enforce them with citations on every review.

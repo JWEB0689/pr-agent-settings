@@ -7,7 +7,7 @@ name: Workflow Failure to Auto-PR
 
 on:
   workflow_run:
-    # Bot workflows (PR-Agent/Qodo review, Auto-Fixer, Auto-PR, Improve) are
+    # Bot workflows (PR-Agent/Gemini Muse review, Auto-Fixer, Auto-PR, Improve) are
     # deliberately NOT watched: their failures are bot/infra failures in the
     # central engine, not code failures in this repo, and spawning an Auto-PR
     # here cannot fix them — it only fights the review/autofix loop. Add this

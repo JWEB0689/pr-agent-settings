@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Gemini Muse PR commands — Qodo Merge feature parity, Gemini-powered.
+"""Gemini Muse PR commands — open-source AI PR reviewer and command suite, Gemini-powered.
 
-This is Jeremy's own reviewer ("Gemini Muse"), not the Qodo service: every
+Gemini Muse is a free, open-source Gemini-powered PR reviewer: every
 command below runs on Gemini via the reusable pr_agent.yml workflow.
 
   /ask <question>          answer a question about the PR, grounded in its diff
@@ -16,7 +16,7 @@ command below runs on Gemini via the reusable pr_agent.yml workflow.
   /find_similar_component <name>  search this repo for similar code
   /custom_prompt <prompt>  run a free-form prompt over the PR diff
   /help | /cheat_sheet     list commands
-(/review, /improve, /sign-off live in qodo_review.py / autofix.py.)
+(/review, /improve, /sign-off live in muse_review.py / autofix.py.)
 
 Env: GH_TOKEN/GITHUB_TOKEN, GEMINI_API_KEY, GEMINI_MODEL, REPO, PR_NUMBER,
 COMMENT_BODY, optional ASK_LINE_PATH / ASK_LINE_LINE / ASK_LINE_DIFF_HUNK.
@@ -254,7 +254,7 @@ def do_describe(repo, pr_number, api_key, model):
     return True
 
 
-HELP_TEXT = """🤖 **Gemini Muse commands** (Open-source Qodo-parity reviewer, powered by Gemini — free with your own API key)
+HELP_TEXT = """🤖 **Gemini Muse commands** (Open-source AI PR reviewer, powered by Gemini — free with your own API key)
 
 | Command | What it does |
 |---|---|
@@ -429,7 +429,7 @@ def do_ask_line(repo, pr_number, arg, api_key, model):
 
 
 def apply_type_labels(repo, pr_number, ctx):
-    """Qodo /describe also labels the PR; only apply labels that already exist."""
+    """Apply matching PR type labels; only apply labels that already exist."""
     title = (ctx["pr"].get("title") or "").lower()
     files = ctx["files"].lower()
     wanted = []
@@ -716,11 +716,11 @@ def do_dismiss(repo, pr_number, arg):
 
 def do_config(repo, pr_number, model):
     body = (f"⚙️ **Gemini Muse — /config**\n\n"
-            f"- Engine: Gemini Muse (Jeremy's Qodo-parity reviewer, Gemini-powered — not the Qodo service)\n"
+            f"- Engine: Gemini Muse (Open-source AI PR reviewer, powered by Gemini)\n"
             f"- Model: `{model}` (fallback: {', '.join(FALLBACK_MODELS)})\n"
             f"- Auto-review: on PR opened / ready_for_review / reopened / review_requested\n"
             f"- Commands: comment `/help` for the full list\n"
-            f"- Repo rules: `.muse/rules.md`, `CLAUDE.md`, `AGENTS.md`, and `.pr_agent.toml` are enforced when present\n- Linked issues: `Closes #N` / `Fixes #N` requirements are automatically checked\n- Local CLI mode: `GEMINI_API_KEY=... python3 scripts/qodo_review.py --local [origin/main]`\n"
+            f"- Repo rules: `.muse/rules.md`, `CLAUDE.md`, `AGENTS.md`, and `.pr_agent.toml` are enforced when present\n- Linked issues: `Closes #N` / `Fixes #N` requirements are automatically checked\n- Local CLI mode: `GEMINI_API_KEY=... python3 scripts/muse_review.py --local [origin/main]`\n"
             f"- Cost: your Gemini API key only — no per-seat fee, no trial")
     return post_comment(repo, pr_number, body)
 

@@ -456,7 +456,7 @@ def call_manifest(
 ) -> str | None:
     """Route through the self-hosted Manifest LLM router when configured.
 
-    Matches Gemini Muse (qodo_review.py / autofix.py): returns response text,
+    Matches Gemini Muse (muse_review.py / autofix.py): returns response text,
     or None to fall back to direct Gemini on outage, error banner, or missing config.
     """
     url = (

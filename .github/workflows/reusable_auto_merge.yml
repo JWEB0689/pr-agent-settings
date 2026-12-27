@@ -47,7 +47,7 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/auto_merge.py -o /tmp/auto_merge.py
           curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/autofix.py -o /tmp/autofix.py
-          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/qodo_review.py -o /tmp/qodo_review.py
+          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/muse_review.py -o /tmp/muse_review.py
 
       - name: Resolve PR head (for a possible autofix checkout)
         id: meta

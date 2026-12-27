@@ -299,7 +299,7 @@ def get_review_findings(repo, pr_number):
             continue
         if "No major issues detected" in body and "Recommended Focus Areas" not in body and "Key Issues to Review" not in body:
             continue
-        if author in ("github-actions[bot]", "qodo-code-review[bot]") and len(body) > 200:
+        if author == "github-actions[bot]" and len(body) > 200:
             summaries.append(body[:3000])
     for s in summaries[-2:]:
         findings.append({"path": None, "line": None, "start_line": None,
@@ -574,7 +574,7 @@ def verify_commit_push(summary, repaired_files, test_cwd, test_cmd,
         files_md = "\n".join(f"- `{f}`" for f in repaired_files)
         muse_cat = "https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/assets/muse-cat.svg"
         fixer_body = (
-            f"<!-- muse-qodo:fixer -->\n"
+            f"<!-- gemini-muse:fixer -->\n"
             f"### <img src=\"{muse_cat}\" width=\"24\" align=\"absmiddle\" alt=\"Muse\"> Gemini Muse Fixer\n\n"
             f"✅ Committed ({len(repaired_files)}) · ☑ Fixed ({len(repaired_files)})\n\n"
             f"**Summary:** {summary}\n"
@@ -587,7 +587,7 @@ def verify_commit_push(summary, repaired_files, test_cwd, test_cmd,
         if token and repo:
             for c in gh_api_get(f"/repos/{repo}/issues/{pr_number}/comments") or []:
                 cbody = c.get("body") or ""
-                if "<!-- muse-qodo:fixer -->" in cbody:
+                if "<!-- gemini-muse:fixer -->" in cbody:
                     cid = c["id"]
                     req = urllib.request.Request(
                         f"https://api.github.com/repos/{repo}/issues/comments/{cid}",
@@ -603,7 +603,7 @@ def verify_commit_push(summary, repaired_files, test_cwd, test_cmd,
                             updated = True
                     except Exception:
                         pass
-                elif "<!-- muse-qodo:review -->" in cbody and "<!-- muse-sign-off -->" in cbody:
+                elif "<!-- gemini-muse:review -->" in cbody and "<!-- muse-sign-off -->" in cbody:
                     cid = c["id"]
                     new_rbody = re.sub(
                         r"- \[[xX ]\] <!-- muse-sign-off -->.*",
@@ -643,7 +643,7 @@ def selection_state(repo, pr_number):
     (fix_ticks, resolve_ticks, done_ids)."""
     for c in gh_api_get(f"/repos/{repo}/issues/{pr_number}/comments") or []:
         body = c.get("body") or ""
-        if "<!-- muse-qodo:fixer -->" in body:
+        if "<!-- gemini-muse:fixer -->" in body:
             done = set(DONE_RE.findall(body))
             payload = []
             m = MUSE_FIXES_RE.search(body)
@@ -665,7 +665,7 @@ def update_fixer_checkbox_state(repo, pr_number, applied_ids, resolved_ids, sha=
         return
     for c in gh_api_get(f"/repos/{repo}/issues/{pr_number}/comments") or []:
         cbody = c.get("body") or ""
-        if "<!-- muse-qodo:fixer -->" not in cbody:
+        if "<!-- gemini-muse:fixer -->" not in cbody:
             continue
         new = cbody
         for fid in applied_ids:
@@ -704,8 +704,8 @@ def signoff_state(repo, pr_number):
     apply-all path below is the handler (no per-finding ticks set)."""
     for c in gh_api_get(f"/repos/{repo}/issues/{pr_number}/comments") or []:
         body = c.get("body") or ""
-        if ("<!-- muse-qodo:review -->" in body
-                or "<!-- muse-qodo:fixer -->" in body):
+        if ("<!-- gemini-muse:review -->" in body
+                or "<!-- gemini-muse:fixer -->" in body):
             if SIGNOFF_TICK_RE.search(body):
                 return True
     return False
@@ -1157,20 +1157,20 @@ def main():
     trigger_event = os.environ.get("TRIGGER_EVENT", "")
 
     if trigger_event == "workflow_run" and repo and pr_number:
-        print(f"==> Running Qodo-style PR Summary & Code Review for PR #{pr_number}...")
-        qodo_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qodo_review.py")
-        if not os.path.isfile(qodo_script):
-            qodo_script = "/tmp/qodo_review.py"
-            if not os.path.isfile(qodo_script):
+        print(f"==> Running Gemini Muse PR Summary & Code Review for PR #{pr_number}...")
+        muse_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "muse_review.py")
+        if not os.path.isfile(muse_script):
+            muse_script = "/tmp/muse_review.py"
+            if not os.path.isfile(muse_script):
                 run_cmd(
-                    "curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/qodo_review.py -o /tmp/qodo_review.py"
+                    "curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/muse_review.py -o /tmp/muse_review.py"
                 )
-        if os.path.isfile(qodo_script):
-            run_cmd([sys.executable, qodo_script], capture=False)
+        if os.path.isfile(muse_script):
+            run_cmd([sys.executable, muse_script], capture=False)
         # Only proceed with automatic code commits on workflow_run if CI checks are failing;
         # otherwise wait for the user to click Sign-Off (/sign-off or checkbox).
         if not get_pr_ci_failures(repo, pr_number):
-            print("==> Qodo-style review posted. Waiting for user Sign-Off to commit review fixes.")
+            print("==> Gemini Muse review posted. Waiting for user Sign-Off to commit review fixes.")
             sys.exit(0)
 
     if trigger_event in ("workflow_run", "check_suite"):

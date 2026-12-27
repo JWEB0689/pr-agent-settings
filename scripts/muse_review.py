@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Qodo-parity PR Summary, Code Review, and Fixer for Jeremy's repositories.
+Gemini Muse PR Summary, Code Review, and Fixer — open-source AI code reviewer.
 
 Generates and updates three persistent comments on a pull request:
   1. PR Summary (headline, type/effort badges, AI Description, Mermaid Diagram,
@@ -35,11 +35,11 @@ FALLBACK_MODELS = [
 ASSET_BASE = "https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/assets"
 MUSE_CAT_URL = f"{ASSET_BASE}/muse-cat.svg"
 MUSE_LOGO_URL = f"{ASSET_BASE}/muse-logo.svg"
-DIVIDER_URL = "https://www.qodo.ai/wp-content/uploads/2025/11/light-grey-line.svg"
+DIVIDER_URL = f"{ASSET_BASE}/muse-divider.svg"
 
-SUMMARY_MARKER = "<!-- muse-qodo:summary -->"
-REVIEW_MARKER = "<!-- muse-qodo:review -->"
-FIXER_MARKER = "<!-- muse-qodo:fixer -->"
+SUMMARY_MARKER = "<!-- gemini-muse:summary -->"
+REVIEW_MARKER = "<!-- gemini-muse:review -->"
+FIXER_MARKER = "<!-- gemini-muse:fixer -->"
 
 TIPS = [
     "Dismiss false positives permanently with `/dismiss <id> false_positive` (or `intentional` / `deferred`).",
@@ -584,7 +584,7 @@ Gemini Muse reviewed your code and found no material issues that require review"
 
 <img src="{DIVIDER_URL}" height="10%" alt="Grey Divider">
 
-<!-- qodo-daily-tip:start -->
+<!-- muse-daily-tip:start -->
 <details>
 <summary><strong>Tip of the day</strong></summary>
 
@@ -595,7 +595,7 @@ Gemini Muse reviewed your code and found no material issues that require review"
 </details>
 
 <img src="{DIVIDER_URL}" height="10%" alt="Grey Divider">
-<!-- qodo-daily-tip:end -->
+<!-- muse-daily-tip:end -->
 
 <!-- https://github.com/{repo}/commit/{head_sha} -->
 
@@ -682,7 +682,7 @@ def upsert_comment(repo, pr_number, marker, body, existing_comments):
 
 
 def cleanup_legacy_pr_agent_comments(repo, existing_comments):
-    """Remove plain old-style PR-Agent comments so only Qodo-style comments remain."""
+    """Remove plain old-style PR-Agent comments so only Gemini Muse comments remain."""
     legacy_markers = (
         "<!-- pr-agent:review:full -->",
         "<!-- pr-agent:improve:no-suggestions -->",
@@ -744,7 +744,7 @@ def post_inline_suggestions(repo, pr_number, head_sha, findings, pr_files):
     gh_api(f"/repos/{repo}/pulls/{pr_number}/reviews", method="POST", payload=payload)
 
 
-REVIEW_PROMPT_SCHEMA = """You are Qodo / Gemini Muse, an elite AI code reviewer. Analyze the pull request below and return ONLY a valid JSON object matching this exact schema.
+REVIEW_PROMPT_SCHEMA = """You are Gemini Muse, an elite AI code reviewer. Analyze the pull request below and return ONLY a valid JSON object matching this exact schema.
 Review like a lazy senior dev: do not flag pure style, formatting, or speculative "could be more generic" concerns. Prefer fixes that reuse what the codebase, standard library, or platform already provides — no new dependencies or abstractions. Each finding's fixed_code must be the smallest snippet that fixes the issue, never a whole function or file when a few lines suffice. Fewer, real findings beat many marginal ones.
 {
   "summary": {
@@ -1090,7 +1090,7 @@ def run_review(repo, pr_number, api_key, model=DEFAULT_MODEL):
     if file_contexts:
         prompt += f"\n--- NUMBERED FILE CONTENTS (NEW VERSION) ---\n{json.dumps(file_contexts, indent=2)}\n"
 
-    print(f"==> Querying Gemini ({effective_model}) for Qodo-style PR Summary & Code Review...")
+    print(f"==> Querying Gemini ({effective_model}) for Gemini Muse PR Summary & Code Review...")
     analysis = call_gemini(api_key, effective_model, prompt)
     if not analysis or not isinstance(analysis, dict):
         print("Gemini failed to return valid analysis JSON.", file=sys.stderr)
@@ -1294,7 +1294,7 @@ if __name__ == "__main__":
     if "--local" in sys.argv:
         api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
-            print("Usage: GEMINI_API_KEY=... python3 scripts/qodo_review.py --local [base_ref]", file=sys.stderr)
+            print("Usage: GEMINI_API_KEY=... python3 scripts/muse_review.py --local [base_ref]", file=sys.stderr)
             sys.exit(1)
         idx = sys.argv.index("--local")
         base_ref = sys.argv[idx + 1] if idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("-") else ""

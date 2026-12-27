@@ -6,7 +6,7 @@ on:
       model:
         type: string
         default: "gemini-4-hydrogen"
-        description: "Model to use for Gemini Muse Qodo-style Review"
+        description: "Model to use for Gemini Muse Review"
     secrets:
       GEMINI_API_KEY:
         required: true
@@ -17,8 +17,7 @@ on:
 
 jobs:
   pr_agent_job:
-    # Gemini Muse (Jeremy's Qodo-parity reviewer, Gemini-powered — not the
-    # Qodo service). Three entry points: commands Jeremy comments, auto-review
+    # Gemini Muse (free, open-source Gemini-powered PR reviewer). Three entry points: commands Jeremy comments, auto-review
     # when a PR opens, and /ask on a diff line (review comment).
     if: >-
       (github.event_name == 'issue_comment' &&
@@ -97,7 +96,7 @@ jobs:
           ref: ${{ steps.meta.outputs.head_ref }}
           fetch-depth: 0
 
-      - name: Run Gemini Muse Qodo-Style Review
+      - name: Run Gemini Muse Review
         if: ${{ steps.meta.outputs.skip != 'true' && steps.cmd.outputs.handled != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -111,8 +110,8 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body }}
           REVIEW_MODE: ${{ github.event.action == 'synchronize' && 'incremental' || 'full' }}
         run: |
-          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/qodo_review.py -o /tmp/qodo_review.py
-          python3 /tmp/qodo_review.py
+          curl -fsSL https://raw.githubusercontent.com/JWEB0689/pr-agent-settings/main/scripts/muse_review.py -o /tmp/muse_review.py
+          python3 /tmp/muse_review.py
 
       # GitHub Actions suppresses issue_comment triggers created by GITHUB_TOKEN,
       # so evaluate auto-merge directly once the review comment has been posted.
