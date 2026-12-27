@@ -4,8 +4,8 @@ DB_PASSWORD = "REDACTED_FOR_SECURITY" # Placeholder, load from environment or se
 DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 
 
+    def get_user(conn, username):
     query = "SELECT * FROM users WHERE name = ?"
-    return conn.execute(query, (username,)).fetchall()
     return conn.execute(query, (username,)).fetchall()
 
 def add_item(item, items=None):
