@@ -11,6 +11,9 @@
 #
 name: "CodeQL Advanced"
 
+# NOTE FOR PRIVATE REPOS: Remove the `schedule:` trigger below and avoid
+# `macos-latest` (~10x Actions minute rate) to stay within the 3,000 min/month
+# GitHub Pro quota. Use `workflow_dispatch` on demand for private repos.
 on:
   push:
     branches: [ "main" ]
@@ -18,10 +21,16 @@ on:
     branches: [ "main" ]
   schedule:
     - cron: '42 8 * * 6'
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    timeout-minutes: 30
     # Runner size impacts CodeQL analysis time. To learn more, please see:
     #   - https://gh.io/recommended-hardware-resources-for-running-codeql
     #   - https://gh.io/supported-runners-and-hardware-resources

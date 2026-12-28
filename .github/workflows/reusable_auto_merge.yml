@@ -41,7 +41,12 @@ permissions:
 
 jobs:
   auto-merge:
-    runs-on: ubuntu-latest
+    if: ${{ github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTO_MERGE == 'true' || inputs.mode == 'force' }}
+    runs-on: ${{ github.event.repository.private == true && 'ubuntu-slim' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    concurrency:
+      group: auto-merge-${{ github.repository }}-${{ inputs.pr_number || github.event.issue.number || github.event.workflow_run.head_branch || github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Fetch auto-merge engine
         run: |
@@ -84,7 +89,7 @@ jobs:
           token: ${{ github.token }}
 
       - name: Setup Node & Rust Toolchains
-        if: steps.meta.outputs.head_ref != ''
+        if: steps.meta.outputs.head_ref != '' && hashFiles('**/package.json') != ''
         uses: actions/setup-node@v6
         with:
           node-version: 20
