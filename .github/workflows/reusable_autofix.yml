@@ -75,7 +75,12 @@ permissions:
 
 jobs:
   autofix:
-    runs-on: ubuntu-latest
+    if: ${{ github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTOFIX == 'true' || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ github.event.repository.private == true && 'ubuntu-slim' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    concurrency:
+      group: autofix-${{ github.repository }}-${{ inputs.pr_number || github.event.issue.number || inputs.run_id || github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Resolve Metadata
         id: meta
@@ -166,7 +171,7 @@ jobs:
         run: git checkout -b "${{ steps.meta.outputs.branch }}"
 
       - name: Setup Node & Rust Toolchains
-        if: steps.meta.outputs.mode != 'skip'
+        if: steps.meta.outputs.mode != 'skip' && hashFiles('**/package.json') != ''
         uses: actions/setup-node@v6
         with:
           node-version: 20

@@ -40,7 +40,11 @@ permissions:
 
 jobs:
   improve:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private == true && 'ubuntu-slim' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    concurrency:
+      group: repo-improve-${{ github.repository }}-${{ inputs.issue_number || 'manual' }}
+      cancel-in-progress: false
     steps:
       - name: Parse focus from comment
         id: parse
@@ -54,7 +58,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Run repo-wide improve engine

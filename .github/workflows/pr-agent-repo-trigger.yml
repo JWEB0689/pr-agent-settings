@@ -19,7 +19,7 @@ on:
   issue_comment:
     types: [created, edited]
   pull_request:
-    types: [opened, ready_for_review, reopened, review_requested, synchronize]
+    types: [opened, ready_for_review, reopened, review_requested]
   pull_request_review_comment:
     types: [created]
   workflow_run:
@@ -86,8 +86,9 @@ jobs:
 
   # Auto-review on PR open (Gemini Muse). Open/ready only, not every push —
   # comment /review to re-run. Dependabot PRs use the two-stage pipeline.
+  # Private repos opt in via repo variable ALLOW_PRIVATE_AUTO_REVIEW=true.
   auto-review:
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == false && github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ github.event_name == 'pull_request' && github.actor != 'github-actions[bot]' && (github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTO_REVIEW == 'true') && github.event.pull_request.draft == false && github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository }}
     uses: JWEB0689/pr-agent-settings/.github/workflows/pr_agent.yml@main
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -105,9 +106,9 @@ jobs:
 
   # Auto-merge evaluation when a real CI workflow finishes on a PR branch.
   # Bot workflows are never watched (the list above excludes them), so this
-  # cannot loop on its own completion.
+  # cannot loop on its own completion. Private repos opt in via ALLOW_PRIVATE_AUTO_MERGE=true.
   auto-merge-ci:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch != github.event.repository.default_branch }}
+    if: ${{ github.event_name == 'workflow_run' && (github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTO_MERGE == 'true') && github.event.workflow_run.head_branch != github.event.repository.default_branch }}
     uses: JWEB0689/pr-agent-settings/.github/workflows/reusable_auto_merge.yml@main
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -118,7 +119,7 @@ jobs:
   # (the review comment upsert carries the muse-state marker). This is
   # the path that merges no-CI repos once the review comes back clean.
   auto-merge-review:
-    if: ${{ github.event_name == 'issue_comment' && (github.event.action == 'created' || github.event.action == 'edited') && github.event.issue.pull_request && github.event.issue.state == 'open' && contains(github.event.comment.body, '<!-- muse-state-b64:') }}
+    if: ${{ github.event_name == 'issue_comment' && (github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTO_MERGE == 'true') && (github.event.action == 'created' || github.event.action == 'edited') && github.event.issue.pull_request && github.event.issue.state == 'open' && contains(github.event.comment.body, '<!-- muse-state-b64:') }}
     uses: JWEB0689/pr-agent-settings/.github/workflows/reusable_auto_merge.yml@main
     with:
       pr_number: ${{ github.event.issue.number }}

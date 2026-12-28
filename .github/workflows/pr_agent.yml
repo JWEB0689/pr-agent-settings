@@ -29,7 +29,10 @@ jobs:
        !startsWith(github.event.comment.body, '/sign-off') &&
        !startsWith(github.event.comment.body, '/autofix')) ||
       (github.event_name == 'pull_request' &&
-       contains(fromJSON('["opened","ready_for_review","reopened","review_requested","synchronize"]'), github.event.action) &&
+       github.actor != 'github-actions[bot]' &&
+       (github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTO_REVIEW == 'true') &&
+       (contains(fromJSON('["opened","ready_for_review","reopened","review_requested"]'), github.event.action) ||
+        (github.event.action == 'synchronize' && vars.ALLOW_SYNC_REVIEW == 'true')) &&
        github.event.pull_request.draft == false &&
        github.event.pull_request.user.login != 'dependabot[bot]' &&
        github.event.pull_request.head.repo.full_name == github.repository) ||
@@ -38,7 +41,11 @@ jobs:
        github.event.pull_request.state == 'open' &&
        github.event.sender.login == github.repository_owner &&
        startsWith(github.event.comment.body, '/ask'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private == true && 'ubuntu-slim' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    concurrency:
+      group: pr-agent-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+      cancel-in-progress: true
     permissions:
       issues: write
       pull-requests: write
@@ -94,7 +101,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ steps.meta.outputs.head_ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Run Gemini Muse Review
         if: ${{ steps.meta.outputs.skip != 'true' && steps.cmd.outputs.handled != 'true' }}
@@ -116,7 +123,7 @@ jobs:
       # GitHub Actions suppresses issue_comment triggers created by GITHUB_TOKEN,
       # so evaluate auto-merge directly once the review comment has been posted.
       - name: Evaluate auto-merge after review
-        if: ${{ steps.meta.outputs.skip != 'true' && steps.cmd.outputs.handled != 'true' }}
+        if: ${{ steps.meta.outputs.skip != 'true' && steps.cmd.outputs.handled != 'true' && (github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTO_MERGE == 'true') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

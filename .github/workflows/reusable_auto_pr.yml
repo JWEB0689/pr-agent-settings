@@ -84,7 +84,23 @@ permissions:
 
 jobs:
   auto-pr:
-    runs-on: ubuntu-latest
+    if: >-
+      (github.event.repository.private != true || vars.ALLOW_PRIVATE_AUTO_PR == 'true' || github.event_name == 'workflow_dispatch') &&
+      (inputs.mode != 'failure' || github.event_name == 'workflow_dispatch' || (
+        !contains(inputs.workflow_name, 'pr-agent') &&
+        !contains(inputs.workflow_name, 'pr agent') &&
+        !contains(inputs.workflow_name, 'auto-fixer') &&
+        !contains(inputs.workflow_name, 'auto-pr') &&
+        !contains(inputs.workflow_name, 'auto pr') &&
+        !contains(inputs.workflow_name, 'improve') &&
+        !contains(inputs.workflow_name, 'scheduled failure') &&
+        !contains(inputs.workflow_name, 'copilot')
+      ))
+    runs-on: ${{ github.event.repository.private == true && 'ubuntu-slim' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    concurrency:
+      group: auto-pr-${{ github.repository }}-${{ inputs.issue_number || inputs.workflow_name || inputs.run_id || github.ref }}
+      cancel-in-progress: false
     steps:
       # Division of labor with Gemini Muse: review + sign-off autofix own PR
       # branches; Auto-PR owns issues and real CI failures. Skip bot-workflow
